@@ -370,6 +370,60 @@ func TestReviewAgentCountsFollowOtherFilters(t *testing.T) {
 	}
 }
 
+// TestReviewReportsUnnamedObservations drives an observation recorded with no
+// client name through the tool. The SDK always sends a name, so the row is
+// seeded through the store directly; what is asserted is the tool's view of
+// it: the row omits agent, the tally carries it under "", and an empty agent
+// filter narrows nothing.
+func TestReviewReportsUnnamedObservations(t *testing.T) {
+	st := newTestStore(t)
+	cs := connect(t, New(st, nil))
+
+	seed(t, cs, 1, "named")
+	if _, err := st.Append(context.Background(), store.Observation{
+		Class: "unnamed", Text: "Seeded without a client name.",
+		ScopeKind: "project", ScopeRef: "owner/repo",
+	}); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+
+	res := callTool(t, cs, "review_observations", map[string]any{"agent": ""})
+	var got reviewResult
+	decodeStructured(t, res, &got)
+	if got.Total != 2 {
+		t.Errorf("total under an empty agent filter = %d, want 2: an empty filter must narrow nothing", got.Total)
+	}
+
+	counts := map[string]int{}
+	for _, ac := range got.AgentCounts {
+		counts[ac.Agent] = ac.Count
+	}
+	if counts[""] != 1 || counts["test-client"] != 1 {
+		t.Errorf("agent_counts = %v, want test-client:1 and \"\":1", counts)
+	}
+
+	// Asserted on the wire: a decoded struct reads a missing key and an empty
+	// one alike.
+	raw, err := json.Marshal(res.StructuredContent)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var wire struct {
+		Observations []map[string]json.RawMessage `json:"observations"`
+	}
+	if uerr := json.Unmarshal(raw, &wire); uerr != nil {
+		t.Fatalf("decode: %v", uerr)
+	}
+	for _, obs := range wire.Observations {
+		if string(obs["class"]) != `"unnamed"` {
+			continue
+		}
+		if a, ok := obs["agent"]; ok {
+			t.Errorf("unnamed observation carries agent %s, want the key omitted", a)
+		}
+	}
+}
+
 // TestUnnamedAgentBucketKeepsItsLabelOnTheWire pins the "" bucket's key. A
 // client that supplies no name cannot be driven through the SDK, which always
 // sends one, so the wire shape is asserted on the output type directly: with
