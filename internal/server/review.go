@@ -22,12 +22,13 @@ All filters are optional and combine with AND. total reports the size of the ` +
 	`makes it usable for seeing which classes dominate and which vocabulary is ` +
 	`already in use.
 
-Each observation's agent is the name of the client that recorded it, ` +
-	`attributed automatically rather than supplied by the caller. agent_counts ` +
-	`tallies the entire match by agent, alongside class_counts; combine the ` +
-	`agent filter with class_counts to see which classes one client accounts ` +
-	`for. An empty agent means the client supplied no name: such observations ` +
-	`are counted but cannot be selected with the agent filter.
+Each observation's agent is the client name its recording session ` +
+	`supplied, attributed automatically rather than passed by the caller. ` +
+	`agent_counts tallies the entire match by agent, alongside class_counts; ` +
+	`combine the agent filter with class_counts to see which classes one client ` +
+	`accounts for. Observations recorded with no client name omit agent on each ` +
+	`entry, are counted under an empty agent in agent_counts, and cannot be ` +
+	`selected with the agent filter.
 
 To page backward, pass the last returned observation's recorded_at as before ` +
 	`AND its id as before_id. Both are needed: timestamps are not unique when ` +
@@ -56,7 +57,7 @@ type reviewInput struct {
 	Class     string `json:"class,omitempty"      jsonschema:"restrict to observations of this class; trimmed and lowercased before matching, as class is on record"`
 	ScopeKind string `json:"scope_kind,omitempty" jsonschema:"restrict to observations at this scope"`
 	ScopeRef  string `json:"scope_ref,omitempty"  jsonschema:"restrict to observations that arose in this project, as owner/repo; trimmed and lowercased before matching, as scope_ref is on record"`
-	Agent     string `json:"agent,omitempty"      jsonschema:"restrict to observations recorded by this client, matched byte for byte against the values agent_counts reports; an empty value applies no filter, so observations whose client supplied no name are counted but cannot be selected"`
+	Agent     string `json:"agent,omitempty"      jsonschema:"restrict to observations recorded by this client, matched byte for byte against the values agent_counts reports; an empty value applies no filter, so observations recorded with no client name are counted but cannot be selected"`
 	Since     string `json:"since,omitempty"      jsonschema:"restrict to observations recorded at or after this RFC 3339 timestamp"`
 	Before    string `json:"before,omitempty"     jsonschema:"paging cursor: the recorded_at of the last observation from the previous page; pass with before_id"`
 	BeforeID  string `json:"before_id,omitempty"  jsonschema:"paging cursor: the id of the last observation from the previous page; pass with before"`
@@ -87,7 +88,7 @@ type classCount struct {
 }
 
 // agentCount carries no omitempty on Agent: the empty value is a real bucket,
-// observations whose client supplied no name, and omitting the key would
+// observations recorded with no client name, and omitting the key would
 // leave a count with no label.
 type agentCount struct {
 	Agent string `json:"agent"`
@@ -141,7 +142,8 @@ func (d *deps) reviewObservations(ctx context.Context, _ *mcp.CallToolRequest, i
 
 		// Passed through untrimmed, unlike the filters above: those match
 		// values normalised on write, whereas agent is stored exactly as the
-		// client supplied it, so any normalisation here could only miss.
+		// client supplied it, so a normalised filter would match something
+		// other than what is stored.
 		Agent: in.Agent,
 	}
 

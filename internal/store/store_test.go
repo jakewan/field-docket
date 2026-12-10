@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -387,6 +388,16 @@ func TestListTalliesAgentsAcrossTheWholeMatch(t *testing.T) {
 		if got[agent] != n {
 			t.Errorf("agent %q counted %d, want %d", agent, got[agent], n)
 		}
+	}
+
+	// Most frequent first, then by value, so the order is stable between
+	// calls: the tie between "" and client-b resolves by value.
+	var order []string
+	for _, ac := range page.Agents {
+		order = append(order, ac.Agent)
+	}
+	if want := []string{"client-a", "", "client-b"}; !slices.Equal(order, want) {
+		t.Errorf("agent tally order = %q, want %q", order, want)
 	}
 }
 

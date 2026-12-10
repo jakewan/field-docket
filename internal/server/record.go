@@ -33,7 +33,7 @@ Write the observation in your own words. Do not paste credentials, tokens, or ` 
 Alongside what you pass, each observation records the name of the client ` +
 	`recording it, taken automatically from the identity your MCP connection ` +
 	`supplies; there is no input for it. review_observations returns it as ` +
-	`agent, omitted where the client supplied no name.`
+	`agent, omitted where no client name was recorded.`
 
 // recordInput is one observation to append.
 //

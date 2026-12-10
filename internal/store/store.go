@@ -131,7 +131,7 @@ type ClassCount struct {
 }
 
 // AgentCount is one row of the per-agent tally over a filtered match. An empty
-// Agent is the bucket for observations whose client supplied no name.
+// Agent is the bucket for observations recorded with no client name.
 type AgentCount struct {
 	Agent string
 	Count int
@@ -421,11 +421,11 @@ func (f Filter) where() (string, []any) {
 // List returns a page of observations newest first, with the total size of the
 // match and per-class and per-agent tallies over that whole match.
 //
-// Every read runs in one read-only transaction. Without it the page, the count,
-// and each tally would take a different pooled connection and so a different
-// WAL snapshot, and a concurrent write landing between them would produce a
-// total that disagrees with the page — a caller reasoning over numbers no
-// single state of the store ever held. The transaction is opened read-only
+// Every read runs in one read-only transaction. Without it each query would be
+// its own autocommit read and so read its own WAL snapshot — whichever pooled
+// connection it ran on — and a concurrent write landing between them would
+// produce a total that disagrees with the page: a caller reasoning over numbers
+// no single state of the store ever held. The transaction is opened read-only
 // explicitly so it begins with a plain BEGIN rather than acquiring a write lock.
 func (s *Store) List(ctx context.Context, f Filter) (page Page, err error) {
 	limit := f.Limit
@@ -485,18 +485,18 @@ func (s *Store) List(ctx context.Context, f Filter) (page Page, err error) {
 		return Page{}, fmt.Errorf("counting observations: %w", cerr)
 	}
 
-	classRows, err := tally(ctx, tx, "class", predicate, args)
-	if err != nil {
-		return Page{}, err
+	classRows, classErr := tally(ctx, tx, tallyByClass, predicate, args)
+	if classErr != nil {
+		return Page{}, classErr
 	}
 	classes := make([]ClassCount, 0, len(classRows))
 	for _, r := range classRows {
 		classes = append(classes, ClassCount{Class: r.value, Count: r.count})
 	}
 
-	agentRows, err := tally(ctx, tx, "agent", predicate, args)
-	if err != nil {
-		return Page{}, err
+	agentRows, agentErr := tally(ctx, tx, tallyByAgent, predicate, args)
+	if agentErr != nil {
+		return Page{}, agentErr
 	}
 	agents := make([]AgentCount, 0, len(agentRows))
 	for _, r := range agentRows {
@@ -505,6 +505,17 @@ func (s *Store) List(ctx context.Context, f Filter) (page Page, err error) {
 
 	return Page{Records: recs, Total: total, Classes: classes, Agents: agents}, nil
 }
+
+// tallyColumn names a column a review tallies by. It is interpolated into SQL,
+// because SQL cannot bind an identifier, so it is a distinct type with fixed
+// values: a caller-supplied string would need a visible conversion to reach
+// the query.
+type tallyColumn string
+
+const (
+	tallyByClass tallyColumn = "class"
+	tallyByAgent tallyColumn = "agent"
+)
 
 // tallyRow is one group of a tally: a column value and how many rows hold it.
 type tallyRow struct {
@@ -516,12 +527,11 @@ type tallyRow struct {
 // frequent first and then by value, so the order is stable between calls.
 //
 // It takes the review's transaction rather than a handle so every tally reads
-// the same snapshot as the page and the count. column is interpolated, because
-// SQL cannot bind an identifier, so callers pass only a literal column name,
-// never caller input.
-func tally(ctx context.Context, tx *sql.Tx, column, predicate string, args []any) ([]tallyRow, error) {
-	query := `SELECT ` + column + `, COUNT(*) FROM observation` + predicate +
-		` GROUP BY ` + column + ` ORDER BY COUNT(*) DESC, ` + column + ` ASC`
+// the same snapshot as the page and the count.
+func tally(ctx context.Context, tx *sql.Tx, column tallyColumn, predicate string, args []any) ([]tallyRow, error) {
+	col := string(column)
+	query := `SELECT ` + col + `, COUNT(*) FROM observation` + predicate +
+		` GROUP BY ` + col + ` ORDER BY COUNT(*) DESC, ` + col + ` ASC`
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("tallying by %s: %w", column, err)

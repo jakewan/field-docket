@@ -358,6 +358,36 @@ func TestReviewAgentComposesWithClassCounts(t *testing.T) {
 	}
 }
 
+// TestReviewAgentCountsFollowOtherFilters pins that agent_counts tallies the
+// filtered match, not the store: under a class filter it describes only that
+// class's observations.
+func TestReviewAgentCountsFollowOtherFilters(t *testing.T) {
+	cs := twoAgentSession(t)
+
+	got := review(t, cs, map[string]any{"class": "beta"})
+	if len(got.AgentCounts) != 1 || got.AgentCounts[0].Agent != "client-b" || got.AgentCounts[0].Count != 2 {
+		t.Errorf("agent_counts under class beta = %+v, want only client-b:2", got.AgentCounts)
+	}
+}
+
+// TestUnnamedAgentBucketKeepsItsLabelOnTheWire pins the "" bucket's key. A
+// client that supplies no name cannot be driven through the SDK, which always
+// sends one, so the wire shape is asserted on the output type directly: with
+// the key omitted, a decoder would see a count with no agent at all.
+func TestUnnamedAgentBucketKeepsItsLabelOnTheWire(t *testing.T) {
+	raw, err := json.Marshal(agentCount{Agent: "", Count: 1})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var wire map[string]json.RawMessage
+	if uerr := json.Unmarshal(raw, &wire); uerr != nil {
+		t.Fatalf("decode: %v", uerr)
+	}
+	if got, ok := wire["agent"]; !ok || string(got) != `""` {
+		t.Errorf("agent key = %s (present %v), want \"\"", got, ok)
+	}
+}
+
 func TestReviewRejectsNonPositiveLimit(t *testing.T) {
 	cs := newTestSession(t)
 

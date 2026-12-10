@@ -272,8 +272,8 @@ func TestConcurrentReviewDoesNotBlockRecord(t *testing.T) {
 // TestReviewCountsAgreeWithPageUnderConcurrentWrites pins the one read
 // transaction List runs all of its queries inside.
 //
-// The page, the total, and each tally are separate queries. On separate pooled
-// connections they would take separate WAL snapshots, so an append landing
+// The page, the total, and each tally are separate queries. Outside one
+// transaction each would read its own WAL snapshot, so an append landing
 // between them yields a total that disagrees with a tally — a grooming pass
 // would then reason about a state the store never actually had. That is
 // invisible to every single-writer test, which is why this one records
