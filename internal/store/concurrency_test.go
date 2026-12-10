@@ -120,10 +120,11 @@ func TestConcurrentRecordersLoseNoObservations(t *testing.T) {
 		t.Errorf("minted %d distinct ids, want %d", len(seen), writers*perWriter)
 	}
 
-	_, total, _, err := st.List(ctx, Filter{Limit: 1})
+	page, err := st.List(ctx, Filter{Limit: 1})
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
+	total := page.Total
 	if total != writers*perWriter {
 		t.Errorf("stored %d observations, want %d", total, writers*perWriter)
 	}
@@ -175,10 +176,11 @@ func TestSeparateProcessesRecordConcurrentlyWithoutLoss(t *testing.T) {
 	}
 
 	st := openAt(t, path)
-	recs, total, classes, err := st.List(ctx, Filter{Limit: children * perChild})
+	page, err := st.List(ctx, Filter{Limit: children * perChild})
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
+	recs, total, classes := page.Records, page.Total, page.Classes
 
 	if total != children*perChild {
 		t.Errorf("stored %d observations, want %d: writes were lost across processes",
@@ -268,18 +270,18 @@ func TestConcurrentReviewDoesNotBlockRecord(t *testing.T) {
 }
 
 // TestReviewCountsAgreeWithPageUnderConcurrentWrites pins the one read
-// transaction List runs all three of its queries inside.
+// transaction List runs all of its queries inside.
 //
-// The page, the total, and the class tally are three separate queries. On three
-// pooled connections they would take three WAL snapshots, so an append landing
-// between them yields a total that disagrees with the tally — a grooming pass
+// The page, the total, and each tally are separate queries. Outside one
+// transaction each would read its own WAL snapshot, so an append landing
+// between them yields a total that disagrees with a tally — a grooming pass
 // would then reason about a state the store never actually had. That is
 // invisible to every single-writer test, which is why this one records
 // throughout.
 //
 // The assertions are relational rather than absolute: how many appends land
 // during the read is genuinely nondeterministic, so pinning a count would be a
-// flake. What must hold is that the three results describe one instant.
+// flake. What must hold is that every result describes one instant.
 func TestReviewCountsAgreeWithPageUnderConcurrentWrites(t *testing.T) {
 	st := newStore(t)
 	ctx := context.Background()
@@ -308,22 +310,32 @@ func TestReviewCountsAgreeWithPageUnderConcurrentWrites(t *testing.T) {
 	}()
 
 	for range 40 {
-		recs, total, classes, err := st.List(ctx, Filter{Limit: 10})
+		page, err := st.List(ctx, Filter{Limit: 10})
 		if err != nil {
 			close(stop)
 			<-done
 			t.Fatalf("list under concurrent writes: %v", err)
 		}
+		recs, total := page.Records, page.Total
 
-		var tallied int
-		for _, c := range classes {
-			tallied += c.Count
+		var classTallied, agentTallied int
+		for _, c := range page.Classes {
+			classTallied += c.Count
 		}
-		if tallied != total {
+		for _, a := range page.Agents {
+			agentTallied += a.Count
+		}
+		if classTallied != total {
 			close(stop)
 			<-done
 			t.Fatalf("class counts sum to %d but total is %d: "+
-				"the tally and the count came from different snapshots", tallied, total)
+				"the tally and the count came from different snapshots", classTallied, total)
+		}
+		if agentTallied != total {
+			close(stop)
+			<-done
+			t.Fatalf("agent counts sum to %d but total is %d: "+
+				"the tally and the count came from different snapshots", agentTallied, total)
 		}
 		if len(recs) > total {
 			close(stop)

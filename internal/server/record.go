@@ -28,7 +28,12 @@ Keep an observation to one sentence describing what was observed. Reuse an ` +
 
 Write the observation in your own words. Do not paste credentials, tokens, or ` +
 	`raw error payloads: the docket is stored unencrypted and entries cannot be ` +
-	`removed in-band.`
+	`removed in-band.
+
+Alongside what you pass, each observation records the name of the client ` +
+	`recording it, taken automatically from the identity your MCP connection ` +
+	`supplies; there is no input for it. review_observations returns it as ` +
+	`agent, omitted where no client name was recorded.`
 
 // recordInput is one observation to append.
 //
@@ -39,7 +44,7 @@ type recordInput struct {
 	Observation string `json:"observation"          jsonschema:"the observation, in one sentence"`
 	Class       string `json:"class"                jsonschema:"caller-defined category this observation belongs to; never interpreted by the server, and trimmed and lowercased so near-identical values group together"`
 	ScopeKind   string `json:"scope_kind,omitempty" jsonschema:"whether the observation belongs to a project or to the user; defaults to project"`
-	ScopeRef    string `json:"scope_ref,omitempty"  jsonschema:"the project the observation arose in, as owner/repo; required when scope_kind is project"`
+	ScopeRef    string `json:"scope_ref,omitempty"  jsonschema:"the project the observation arose in, as owner/repo; required when scope_kind is project, and trimmed and lowercased so near-identical values group together"`
 	Subject     string `json:"subject,omitempty"    jsonschema:"optional pointer to what the observation is about — a path, URL, or other identifier, never interpreted by the server and returned as given apart from surrounding whitespace"`
 }
 
