@@ -105,6 +105,11 @@ type Filter struct {
 	ScopeKind string
 	ScopeRef  string
 
+	// Agent is compared byte for byte. The stored value is the client's name as
+	// it supplied it, unnormalised, and the agent tally groups on that value,
+	// so an exact match selects exactly one tally bucket.
+	Agent string
+
 	// Since restricts to observations recorded at or after this instant.
 	Since time.Time
 
@@ -123,6 +128,23 @@ type Filter struct {
 type ClassCount struct {
 	Class string
 	Count int
+}
+
+// AgentCount is one row of the per-agent tally over a filtered match. An empty
+// Agent is the bucket for observations whose client supplied no name.
+type AgentCount struct {
+	Agent string
+	Count int
+}
+
+// Page is the result of a List: one page of observations, plus the size of and
+// tallies over the whole match. Total, Classes and Agents span the match rather
+// than the page, so they stay meaningful when the page is capped.
+type Page struct {
+	Records []Record
+	Total   int
+	Classes []ClassCount
+	Agents  []AgentCount
 }
 
 // Store is a handle on the observation database.
@@ -366,6 +388,10 @@ func (f Filter) where() (string, []any) {
 		clauses = append(clauses, "scope_ref = ?")
 		args = append(args, f.ScopeRef)
 	}
+	if f.Agent != "" {
+		clauses = append(clauses, "agent = ?")
+		args = append(args, f.Agent)
+	}
 	if !f.Since.IsZero() {
 		clauses = append(clauses, "recorded_at >= ?")
 		args = append(args, formatTime(f.Since))
@@ -392,20 +418,16 @@ func (f Filter) where() (string, []any) {
 	return " WHERE " + strings.Join(clauses, " AND "), args
 }
 
-// List returns a page of observations newest first, the total size of the match,
-// and a per-class tally over that whole match.
+// List returns a page of observations newest first, with the total size of the
+// match and per-class and per-agent tallies over that whole match.
 //
-// All three reads run in one read-only transaction. Without it the page, the
-// count, and the tally would each take a different pooled connection and so a
-// different WAL snapshot, and a concurrent write landing between them would
-// produce a total that disagrees with the page — a caller reasoning over
-// numbers no single state of the store ever held. The transaction is opened
-// read-only explicitly so it begins with a plain BEGIN rather than acquiring a
-// write lock.
-//
-// total and classes span the whole match rather than the returned page, so they
-// stay meaningful when the page is capped.
-func (s *Store) List(ctx context.Context, f Filter) (recs []Record, total int, classes []ClassCount, err error) {
+// Every read runs in one read-only transaction. Without it the page, the count,
+// and each tally would take a different pooled connection and so a different
+// WAL snapshot, and a concurrent write landing between them would produce a
+// total that disagrees with the page — a caller reasoning over numbers no
+// single state of the store ever held. The transaction is opened read-only
+// explicitly so it begins with a plain BEGIN rather than acquiring a write lock.
+func (s *Store) List(ctx context.Context, f Filter) (page Page, err error) {
 	limit := f.Limit
 	if limit <= 0 {
 		limit = defaultLimit
@@ -413,7 +435,7 @@ func (s *Store) List(ctx context.Context, f Filter) (recs []Record, total int, c
 
 	tx, err := s.readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return nil, 0, nil, fmt.Errorf("beginning review: %w", err)
+		return Page{}, fmt.Errorf("beginning review: %w", err)
 	}
 	defer func() {
 		if rerr := tx.Rollback(); rerr != nil && !errors.Is(rerr, sql.ErrTxDone) {
@@ -429,17 +451,17 @@ func (s *Store) List(ctx context.Context, f Filter) (recs []Record, total int, c
 
 	rows, qerr := tx.QueryContext(ctx, pageQuery, append(append([]any{}, args...), limit)...)
 	if qerr != nil {
-		return nil, 0, nil, fmt.Errorf("reading observations: %w", qerr)
+		return Page{}, fmt.Errorf("reading observations: %w", qerr)
 	}
 
-	recs = make([]Record, 0, limit)
+	recs := make([]Record, 0, limit)
 	for rows.Next() {
 		var r Record
 		if serr := rows.Scan(
 			&r.ID, &r.RecordedAt, &r.Class, &r.Text,
 			&r.ScopeKind, &r.ScopeRef, &r.Subject, &r.Agent,
 		); serr != nil {
-			return nil, 0, nil, errors.Join(
+			return Page{}, errors.Join(
 				fmt.Errorf("decoding observation: %w", serr), rows.Close())
 		}
 		recs = append(recs, r)
@@ -448,44 +470,79 @@ func (s *Store) List(ctx context.Context, f Filter) (recs []Record, total int, c
 	// silently return a short page, which under concurrency is indistinguishable
 	// from data loss.
 	if rerr := rows.Err(); rerr != nil {
-		return nil, 0, nil, errors.Join(
+		return Page{}, errors.Join(
 			fmt.Errorf("reading observations: %w", rerr), rows.Close())
 	}
 	// The page is fully materialised above, so the rows can be released before
 	// the aggregate queries run on the same pinned connection.
 	if cerr := rows.Close(); cerr != nil {
-		return nil, 0, nil, fmt.Errorf("closing observation rows: %w", cerr)
+		return Page{}, fmt.Errorf("closing observation rows: %w", cerr)
 	}
 
+	var total int
 	countQuery := `SELECT COUNT(*) FROM observation` + predicate
 	if cerr := tx.QueryRowContext(ctx, countQuery, args...).Scan(&total); cerr != nil {
-		return nil, 0, nil, fmt.Errorf("counting observations: %w", cerr)
+		return Page{}, fmt.Errorf("counting observations: %w", cerr)
 	}
 
-	classQuery := `SELECT class, COUNT(*) FROM observation` + predicate +
-		` GROUP BY class ORDER BY COUNT(*) DESC, class ASC`
-	classRows, gerr := tx.QueryContext(ctx, classQuery, args...)
-	if gerr != nil {
-		return nil, 0, nil, fmt.Errorf("tallying classes: %w", gerr)
+	classRows, err := tally(ctx, tx, "class", predicate, args)
+	if err != nil {
+		return Page{}, err
 	}
-	classes = make([]ClassCount, 0, 8)
-	for classRows.Next() {
-		var cc ClassCount
-		if serr := classRows.Scan(&cc.Class, &cc.Count); serr != nil {
-			return nil, 0, nil, errors.Join(
-				fmt.Errorf("decoding class tally: %w", serr), classRows.Close())
+	classes := make([]ClassCount, 0, len(classRows))
+	for _, r := range classRows {
+		classes = append(classes, ClassCount{Class: r.value, Count: r.count})
+	}
+
+	agentRows, err := tally(ctx, tx, "agent", predicate, args)
+	if err != nil {
+		return Page{}, err
+	}
+	agents := make([]AgentCount, 0, len(agentRows))
+	for _, r := range agentRows {
+		agents = append(agents, AgentCount{Agent: r.value, Count: r.count})
+	}
+
+	return Page{Records: recs, Total: total, Classes: classes, Agents: agents}, nil
+}
+
+// tallyRow is one group of a tally: a column value and how many rows hold it.
+type tallyRow struct {
+	value string
+	count int
+}
+
+// tally counts the rows matching predicate by the value of column, most
+// frequent first and then by value, so the order is stable between calls.
+//
+// It takes the review's transaction rather than a handle so every tally reads
+// the same snapshot as the page and the count. column is interpolated, because
+// SQL cannot bind an identifier, so callers pass only a literal column name,
+// never caller input.
+func tally(ctx context.Context, tx *sql.Tx, column, predicate string, args []any) ([]tallyRow, error) {
+	query := `SELECT ` + column + `, COUNT(*) FROM observation` + predicate +
+		` GROUP BY ` + column + ` ORDER BY COUNT(*) DESC, ` + column + ` ASC`
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("tallying by %s: %w", column, err)
+	}
+	out := make([]tallyRow, 0, 8)
+	for rows.Next() {
+		var r tallyRow
+		if serr := rows.Scan(&r.value, &r.count); serr != nil {
+			return nil, errors.Join(
+				fmt.Errorf("decoding %s tally: %w", column, serr), rows.Close())
 		}
-		classes = append(classes, cc)
+		out = append(out, r)
 	}
-	if rerr := classRows.Err(); rerr != nil {
-		return nil, 0, nil, errors.Join(
-			fmt.Errorf("tallying classes: %w", rerr), classRows.Close())
+	if rerr := rows.Err(); rerr != nil {
+		return nil, errors.Join(
+			fmt.Errorf("tallying by %s: %w", column, rerr), rows.Close())
 	}
-	if cerr := classRows.Close(); cerr != nil {
-		return nil, 0, nil, fmt.Errorf("closing class tally rows: %w", cerr)
+	if cerr := rows.Close(); cerr != nil {
+		return nil, fmt.Errorf("closing %s tally rows: %w", column, cerr)
 	}
-
-	return recs, total, classes, nil
+	return out, nil
 }
 
 // Snapshot writes a consistent single-file copy of the store to dest.

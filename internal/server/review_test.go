@@ -278,6 +278,86 @@ func TestReviewClassCountsSpanTheWholeMatch(t *testing.T) {
 	}
 }
 
+// twoAgentSession records from two differently named clients into one store and
+// returns a session for reading it back: client-a records two observations of
+// class alpha, client-b one of alpha and two of beta.
+func twoAgentSession(t *testing.T) *mcp.ClientSession {
+	t.Helper()
+	srv := New(newTestStore(t), nil)
+	a := connectAs(t, srv, "client-a")
+	b := connectAs(t, srv, "client-b")
+	seed(t, a, 2, "alpha")
+	seed(t, b, 1, "alpha")
+	seed(t, b, 2, "beta")
+	return a
+}
+
+func TestReviewFiltersByAgent(t *testing.T) {
+	cs := twoAgentSession(t)
+
+	got := review(t, cs, map[string]any{"agent": "client-b"})
+	if got.Total != 3 {
+		t.Errorf("total = %d, want 3", got.Total)
+	}
+	for _, obs := range got.Observations {
+		if obs.Agent != "client-b" {
+			t.Errorf("agent %q leaked through the filter", obs.Agent)
+		}
+	}
+}
+
+// TestReviewAgentFilterMatchesByteForByte pins that the filter applies no case
+// folding or trimming: it selects exactly the buckets agent_counts reports,
+// which are grouped on the stored value as the client supplied it.
+func TestReviewAgentFilterMatchesByteForByte(t *testing.T) {
+	cs := twoAgentSession(t)
+
+	for _, agent := range []string{"Client-B", " client-b", "client-b "} {
+		t.Run(agent, func(t *testing.T) {
+			if got := review(t, cs, map[string]any{"agent": agent}); got.Total != 0 {
+				t.Errorf("agent %q matched %d observations, want 0", agent, got.Total)
+			}
+		})
+	}
+}
+
+func TestReviewAgentCountsSpanTheWholeMatch(t *testing.T) {
+	cs := twoAgentSession(t)
+
+	// A page far smaller than the match: the tally must still describe all five.
+	got := review(t, cs, map[string]any{"limit": 1})
+
+	counts := map[string]int{}
+	for _, ac := range got.AgentCounts {
+		counts[ac.Agent] = ac.Count
+	}
+	if counts["client-a"] != 2 {
+		t.Errorf("client-a count = %d, want 2", counts["client-a"])
+	}
+	if counts["client-b"] != 3 {
+		t.Errorf("client-b count = %d, want 3", counts["client-b"])
+	}
+}
+
+// TestReviewAgentComposesWithClassCounts is the question the filter exists to
+// answer in one call: which classes one client accounts for.
+func TestReviewAgentComposesWithClassCounts(t *testing.T) {
+	cs := twoAgentSession(t)
+
+	got := review(t, cs, map[string]any{"agent": "client-b"})
+
+	counts := map[string]int{}
+	for _, cc := range got.ClassCounts {
+		counts[cc.Class] = cc.Count
+	}
+	if counts["alpha"] != 1 || counts["beta"] != 2 || len(counts) != 2 {
+		t.Errorf("class_counts for client-b = %v, want alpha:1 beta:2", counts)
+	}
+	if len(got.AgentCounts) != 1 || got.AgentCounts[0].Agent != "client-b" {
+		t.Errorf("agent_counts under an agent filter = %+v, want only client-b", got.AgentCounts)
+	}
+}
+
 func TestReviewRejectsNonPositiveLimit(t *testing.T) {
 	cs := newTestSession(t)
 
@@ -334,6 +414,7 @@ func TestReviewOnEmptyStoreSerializesAsArrays(t *testing.T) {
 	var wire struct {
 		Observations *[]json.RawMessage `json:"observations"`
 		ClassCounts  *[]json.RawMessage `json:"class_counts"`
+		AgentCounts  *[]json.RawMessage `json:"agent_counts"`
 	}
 	if uerr := json.Unmarshal(raw, &wire); uerr != nil {
 		t.Fatalf("decode: %v", uerr)
@@ -343,6 +424,9 @@ func TestReviewOnEmptyStoreSerializesAsArrays(t *testing.T) {
 	}
 	if wire.ClassCounts == nil {
 		t.Error("class_counts serialised as null, want []")
+	}
+	if wire.AgentCounts == nil {
+		t.Error("agent_counts serialised as null, want []")
 	}
 }
 

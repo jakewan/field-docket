@@ -22,6 +22,13 @@ All filters are optional and combine with AND. total reports the size of the ` +
 	`makes it usable for seeing which classes dominate and which vocabulary is ` +
 	`already in use.
 
+Each observation's agent is the name of the client that recorded it, ` +
+	`attributed automatically rather than supplied by the caller. agent_counts ` +
+	`tallies the entire match by agent, alongside class_counts; combine the ` +
+	`agent filter with class_counts to see which classes one client accounts ` +
+	`for. An empty agent means the client supplied no name: such observations ` +
+	`are counted but cannot be selected with the agent filter.
+
 To page backward, pass the last returned observation's recorded_at as before ` +
 	`AND its id as before_id. Both are needed: timestamps are not unique when ` +
 	`several sessions record at once, so before on its own would skip the rest ` +
@@ -46,9 +53,10 @@ const observationTextCap = 1000
 
 // reviewInput narrows a review. Every field is optional.
 type reviewInput struct {
-	Class     string `json:"class,omitempty"      jsonschema:"restrict to observations of this class"`
+	Class     string `json:"class,omitempty"      jsonschema:"restrict to observations of this class; trimmed and lowercased before matching, as class is on record"`
 	ScopeKind string `json:"scope_kind,omitempty" jsonschema:"restrict to observations at this scope"`
-	ScopeRef  string `json:"scope_ref,omitempty"  jsonschema:"restrict to observations that arose in this project, as owner/repo"`
+	ScopeRef  string `json:"scope_ref,omitempty"  jsonschema:"restrict to observations that arose in this project, as owner/repo; trimmed and lowercased before matching, as scope_ref is on record"`
+	Agent     string `json:"agent,omitempty"      jsonschema:"restrict to observations recorded by this client, matched byte for byte against the values agent_counts reports; an empty value applies no filter, so observations whose client supplied no name are counted but cannot be selected"`
 	Since     string `json:"since,omitempty"      jsonschema:"restrict to observations recorded at or after this RFC 3339 timestamp"`
 	Before    string `json:"before,omitempty"     jsonschema:"paging cursor: the recorded_at of the last observation from the previous page; pass with before_id"`
 	BeforeID  string `json:"before_id,omitempty"  jsonschema:"paging cursor: the id of the last observation from the previous page; pass with before"`
@@ -78,9 +86,18 @@ type classCount struct {
 	Count int    `json:"count"`
 }
 
+// agentCount carries no omitempty on Agent: the empty value is a real bucket,
+// observations whose client supplied no name, and omitting the key would
+// leave a count with no label.
+type agentCount struct {
+	Agent string `json:"agent"`
+	Count int    `json:"count"`
+}
+
 type reviewOutput struct {
 	Observations []observationView `json:"observations"`
 	ClassCounts  []classCount      `json:"class_counts"`
+	AgentCounts  []agentCount      `json:"agent_counts"`
 
 	// Total is the size of the whole match, not of this page.
 	Total int `json:"total"`
@@ -121,6 +138,11 @@ func (d *deps) reviewObservations(ctx context.Context, _ *mcp.CallToolRequest, i
 		ScopeRef:  strings.ToLower(strings.TrimSpace(in.ScopeRef)),
 		BeforeID:  strings.TrimSpace(in.BeforeID),
 		Limit:     in.Limit,
+
+		// Passed through untrimmed, unlike the filters above: those match
+		// values normalised on write, whereas agent is stored exactly as the
+		// client supplied it, so any normalisation here could only miss.
+		Agent: in.Agent,
 	}
 
 	// Timestamps are parsed and normalised to UTC here rather than passed
@@ -145,15 +167,15 @@ func (d *deps) reviewObservations(ctx context.Context, _ *mcp.CallToolRequest, i
 		return toolError("before_id must be passed together with before"), reviewOutput{}, nil
 	}
 
-	recs, total, classes, err := d.store.List(ctx, filter)
+	page, err := d.store.List(ctx, filter)
 	if err != nil {
 		return nil, reviewOutput{}, err
 	}
 
 	// Built with make so an empty result serialises as [] rather than null,
 	// which a client iterating the field would otherwise fail on.
-	views := make([]observationView, 0, len(recs))
-	for _, r := range recs {
+	views := make([]observationView, 0, len(page.Records))
+	for _, r := range page.Records {
 		text, clipped := clip(r.Text, observationTextCap)
 		views = append(views, observationView{
 			ID:                   r.ID,
@@ -168,16 +190,22 @@ func (d *deps) reviewObservations(ctx context.Context, _ *mcp.CallToolRequest, i
 		})
 	}
 
-	counts := make([]classCount, 0, len(classes))
-	for _, c := range classes {
-		counts = append(counts, classCount{Class: c.Class, Count: c.Count})
+	classes := make([]classCount, 0, len(page.Classes))
+	for _, c := range page.Classes {
+		classes = append(classes, classCount{Class: c.Class, Count: c.Count})
+	}
+
+	agents := make([]agentCount, 0, len(page.Agents))
+	for _, a := range page.Agents {
+		agents = append(agents, agentCount{Agent: a.Agent, Count: a.Count})
 	}
 
 	return nil, reviewOutput{
 		Observations: views,
-		ClassCounts:  counts,
-		Total:        total,
-		Truncated:    total > len(views),
+		ClassCounts:  classes,
+		AgentCounts:  agents,
+		Total:        page.Total,
+		Truncated:    page.Total > len(views),
 	}, nil
 }
 

@@ -52,7 +52,7 @@ In priority order:
 3. **Correctness and edge cases** — logic errors, nil dereferences, off-by-one, unhandled inputs. Some specific to this project:
    - **Timestamp handling.** Stored timestamps use a layout whose trailing `Z` is a *literal*, so a value formatted without `.UTC()` stamps local wall-clock time falsely labelled UTC — permanently, in a store that cannot be rewritten. A caller-supplied RFC 3339 filter must be converted to UTC and re-formatted before binding; parsing alone is not normalization.
    - **Pagination.** `recorded_at` is not unique — concurrent writers share milliseconds. A cursor on the timestamp alone silently drops every remaining row in the boundary millisecond. The cursor must compare the full `(recorded_at, id)` pair.
-   - **Read consistency.** A review's page, total, and per-class counts must come from one read transaction; three pooled connections mean three WAL snapshots and a total that disagrees with the page.
+   - **Read consistency.** A review's page, total, and tallies must come from one read transaction; separate pooled connections mean separate WAL snapshots and a total that disagrees with the page.
    - **`rows.Err()`** must be checked alongside `rows.Close()` — skipping it silently truncates a result set, which under concurrency looks exactly like the data loss this store exists to prevent.
 4. **Error handling** — errors wrapped with context using `%w`; resources cleaned up on error paths (`defer`); `context.Context` passed as the first parameter. Note `errcheck` runs with `check-blank: true`, so `_ = f()` is itself a lint failure, not a valid way to discard.
 5. **Result-set limits surfaced, never silently truncated** — including per-field truncation companions on capped free-text.

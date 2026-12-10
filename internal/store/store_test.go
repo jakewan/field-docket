@@ -84,10 +84,11 @@ func TestListOrdersMostRecentFirst(t *testing.T) {
 		}
 	}
 
-	recs, _, _, err := st.List(ctx, Filter{})
+	page, err := st.List(ctx, Filter{})
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
+	recs := page.Records
 	for i := 1; i < len(recs); i++ {
 		if recs[i-1].RecordedAt < recs[i].RecordedAt {
 			t.Errorf("record %d is older than %d", i-1, i)
@@ -105,10 +106,11 @@ func TestListDefaultsItsLimit(t *testing.T) {
 		}
 	}
 
-	recs, total, _, err := st.List(ctx, Filter{})
+	page, err := st.List(ctx, Filter{})
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
+	recs, total := page.Records, page.Total
 	if len(recs) != defaultLimit {
 		t.Errorf("returned %d records, want the default limit of %d", len(recs), defaultLimit)
 	}
@@ -283,10 +285,11 @@ func TestSnapshotProducesAnOpenableCopy(t *testing.T) {
 	// still open. Copying the live database can capture a mid-transaction state
 	// that will not.
 	copied := openAt(t, dest)
-	_, total, _, err := copied.List(ctx, Filter{})
+	page, err := copied.List(ctx, Filter{})
 	if err != nil {
 		t.Fatalf("list from snapshot: %v", err)
 	}
+	total := page.Total
 	if total != 5 {
 		t.Errorf("snapshot holds %d observations, want 5", total)
 	}
@@ -314,10 +317,11 @@ func TestSnapshotOverwritesAnEarlierSnapshot(t *testing.T) {
 	}
 
 	copied := openAt(t, dest)
-	_, total, _, err := copied.List(ctx, Filter{})
+	page, err := copied.List(ctx, Filter{})
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
+	total := page.Total
 	if total != 2 {
 		t.Errorf("re-snapshot holds %d observations, want 2", total)
 	}
@@ -341,14 +345,48 @@ func TestAppendRejectsNothingOnAPopulatedStore(t *testing.T) {
 }
 
 func TestFilterCombinesPredicatesWithAnd(t *testing.T) {
-	f := Filter{Class: "correctness", ScopeKind: "project", ScopeRef: "jakewan/field-docket"}
+	f := Filter{Class: "correctness", ScopeKind: "project", ScopeRef: "jakewan/field-docket", Agent: "claude-code"}
 	clause, args := f.where()
 
-	if strings.Count(clause, " AND ") != 2 {
-		t.Errorf("clause = %q, want two AND joins", clause)
+	if strings.Count(clause, " AND ") != 3 {
+		t.Errorf("clause = %q, want three AND joins", clause)
 	}
-	if len(args) != 3 {
-		t.Errorf("bound %d args, want 3", len(args))
+	if len(args) != 4 {
+		t.Errorf("bound %d args, want 4", len(args))
+	}
+}
+
+func TestListTalliesAgentsAcrossTheWholeMatch(t *testing.T) {
+	st := newStore(t)
+	ctx := context.Background()
+
+	// An empty agent is a client that supplied no name. It must still be
+	// counted, as its own bucket, rather than dropping out of the tally.
+	for _, agent := range []string{"client-a", "client-a", "client-b", ""} {
+		o := sample("tally")
+		o.Agent = agent
+		if _, err := st.Append(ctx, o); err != nil {
+			t.Fatalf("append: %v", err)
+		}
+	}
+
+	page, err := st.List(ctx, Filter{Limit: 1})
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+
+	got := map[string]int{}
+	for _, ac := range page.Agents {
+		got[ac.Agent] = ac.Count
+	}
+	want := map[string]int{"client-a": 2, "client-b": 1, "": 1}
+	if len(got) != len(want) {
+		t.Errorf("agent tally = %v, want %v", got, want)
+	}
+	for agent, n := range want {
+		if got[agent] != n {
+			t.Errorf("agent %q counted %d, want %d", agent, got[agent], n)
+		}
 	}
 }
 
