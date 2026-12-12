@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jakewan/field-docket/internal/store"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -64,8 +65,13 @@ func connect(t *testing.T, srv *mcp.Server) *mcp.ClientSession {
 // agents in one store connects two clients to one server.
 func connectAs(t *testing.T, srv *mcp.Server, clientName string) *mcp.ClientSession {
 	t.Helper()
-	ctx := context.Background()
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	return connectOver(t, srv, serverTransport, clientTransport, clientName)
+}
+
+func connectOver(t *testing.T, srv *mcp.Server, serverTransport, clientTransport mcp.Transport, clientName string) *mcp.ClientSession {
+	t.Helper()
+	ctx := context.Background()
 
 	serverSession, err := srv.Connect(ctx, serverTransport, nil)
 	if err != nil {
@@ -88,6 +94,91 @@ func connectAs(t *testing.T, srv *mcp.Server, clientName string) *mcp.ClientSess
 		}
 	})
 	return clientSession
+}
+
+// recordOverHandshake records one observation as a client on a protocol older
+// than 2026-07-28 does: an initialize handshake carrying the client's name, then
+// a tools/call with no per-request metadata. It fails the test unless the
+// record is accepted.
+//
+// The SDK client cannot stand in here. It always tries server/discover first,
+// and against a server that declines 2026-07-28 its fallback to initialize is
+// refused as a duplicate, because the server records the session's identity
+// while answering discover (go-sdk v1.7.0, mcp/server.go discover). A real
+// older client never sends discover, so the messages are written by hand.
+func recordOverHandshake(t *testing.T, srv *mcp.Server, clientName string, args map[string]any) {
+	t.Helper()
+	ctx := context.Background()
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+
+	serverSession, err := srv.Connect(ctx, serverTransport, nil)
+	if err != nil {
+		t.Fatalf("server connect: %v", err)
+	}
+	t.Cleanup(func() {
+		if cerr := serverSession.Close(); cerr != nil {
+			t.Errorf("server session close: %v", cerr)
+		}
+	})
+	conn, err := clientTransport.Connect(ctx)
+	if err != nil {
+		t.Fatalf("client transport connect: %v", err)
+	}
+	t.Cleanup(func() {
+		if cerr := conn.Close(); cerr != nil {
+			t.Errorf("client connection close: %v", cerr)
+		}
+	})
+
+	send := func(id any, method string, params any) {
+		t.Helper()
+		raw, merr := json.Marshal(params)
+		if merr != nil {
+			t.Fatalf("marshal %s params: %v", method, merr)
+		}
+		msg := &jsonrpc.Request{Method: method, Params: raw}
+		if id != nil {
+			if msg.ID, merr = jsonrpc.MakeID(id); merr != nil {
+				t.Fatalf("make id: %v", merr)
+			}
+		}
+		if werr := conn.Write(ctx, msg); werr != nil {
+			t.Fatalf("write %s: %v", method, werr)
+		}
+	}
+	receive := func(method string) json.RawMessage {
+		t.Helper()
+		msg, rerr := conn.Read(ctx)
+		if rerr != nil {
+			t.Fatalf("read %s response: %v", method, rerr)
+		}
+		resp, ok := msg.(*jsonrpc.Response)
+		if !ok {
+			t.Fatalf("%s: got %T, want a response", method, msg)
+		}
+		if resp.Error != nil {
+			t.Fatalf("%s failed: %v", method, resp.Error)
+		}
+		return resp.Result
+	}
+
+	send("init", "initialize", map[string]any{
+		"protocolVersion": "2025-11-25",
+		"capabilities":    map[string]any{},
+		"clientInfo":      map[string]any{"name": clientName, "version": "0"},
+	})
+	receive("initialize")
+	send(nil, "notifications/initialized", map[string]any{})
+	send("call", "tools/call", map[string]any{"name": "record_observation", "arguments": args})
+	var res struct {
+		IsError bool `json:"isError"`
+	}
+	if uerr := json.Unmarshal(receive("tools/call"), &res); uerr != nil {
+		t.Fatalf("decode tools/call result: %v", uerr)
+	}
+	if res.IsError {
+		t.Fatal("record over the initialize handshake was refused")
+	}
 }
 
 // newTestSession is the common setup: a temp-dir store behind a connected
@@ -152,6 +243,7 @@ type reviewResult struct {
 		ScopeRef    string `json:"scope_ref"`
 		Subject     string `json:"subject"`
 		Agent       string `json:"agent"`
+		Model       string `json:"model"`
 
 		// Decoded from the wire rather than mirrored from observationView, so a
 		// truncation flag dropped from the emitted JSON surfaces as a failing
@@ -166,6 +258,13 @@ type reviewResult struct {
 		Agent string `json:"agent"`
 		Count int    `json:"count"`
 	} `json:"agent_counts"`
+	// Model is a pointer because the bucket for observations written before the
+	// field existed is labelled null, distinct from "" for a caller that
+	// omitted it.
+	ModelCounts []struct {
+		Model *string `json:"model"`
+		Count int     `json:"count"`
+	} `json:"model_counts"`
 	Total     int  `json:"total"`
 	Truncated bool `json:"truncated"`
 }

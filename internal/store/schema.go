@@ -9,7 +9,7 @@ import (
 
 // schemaVersion is the version the migration ladder brings a store up to. It is
 // recorded in SQLite's user_version header field.
-const schemaVersion = 1
+const schemaVersion = 2
 
 // migration is one step of the ladder. Statements run in order, inside the
 // single transaction that also bumps user_version, so a partially-applied
@@ -72,6 +72,23 @@ var migrations = []migration{
 			 BEGIN SELECT RAISE(ABORT, 'observation is append-only'); END`,
 			`CREATE TRIGGER observation_no_delete BEFORE DELETE ON observation
 			 BEGIN SELECT RAISE(ABORT, 'observation is append-only'); END`,
+		},
+	},
+	{
+		version: 2,
+		stmts: []string{
+			// model is the model the calling agent reports it is running as. It
+			// holds that caller's assertion and nothing else: a model identity
+			// some other party asserts, such as the client software, is a
+			// different claim and belongs in a column of its own, or rows of the
+			// two kinds become indistinguishable.
+			//
+			// Nullable with no default, so the three states a row can be in stay
+			// apart for good: NULL is a row written while the column did not
+			// exist — before this step, or afterwards by a version-1 binary still
+			// running, whose INSERT names its own columns — '' is a caller that
+			// omitted the field, and anything else is a reported model.
+			`ALTER TABLE observation ADD COLUMN model TEXT`,
 		},
 	},
 }

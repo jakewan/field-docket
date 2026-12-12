@@ -6,7 +6,8 @@
 // scope, or a subject; those are caller-defined strings, stored and returned
 // without interpretation. (Surrounding whitespace and — for the caller-written
 // grouping keys, class and scope_ref — case are normalised on write, which is
-// not interpretation: no value is ever rejected for its content. agent is also
+// not interpretation: no value is ever rejected for its content. model is a
+// caller-written grouping key too, and normalised the same way. agent is also
 // grouped, but it is the client's own name rather than something the caller
 // writes, so it is stored as supplied and matched exactly.) Deciding what a
 // body of observations means is the calling agent's job, and will become a
@@ -147,33 +148,37 @@ func tolerateNullArguments(next mcp.MethodHandler) mcp.MethodHandler {
 	}
 }
 
-// clientName reports the recording client's name as the peer supplied it, or ""
-// when it did not.
+// clientName reports the recording client's name as the peer supplied it with
+// this request, or as it supplied it for the session where the request carried
+// none, or "" when it supplied neither.
 //
 // Derived rather than accepted as input: the caller cannot get it wrong or omit
 // it, and it is one fewer field in the tool contract.
 //
-// Where the name comes from depends on the negotiated protocol version: the
-// initialize handshake through 2025-11-25, which requires clientInfo, and
-// per-request _meta from 2026-07-28, where that handshake no longer exists and
-// the SDK synthesises InitializeParams from the metadata instead (go-sdk
-// mcp/shared.go, validateRequestMeta). clientInfo is optional there, so an
-// absent name is a conforming peer on the newer protocol rather than only a
-// malformed one.
+// Read per request because that is the finest grain the protocol carries it at.
+// Through 2025-11-25 the name arrives once, in the initialize handshake; from
+// 2026-07-28 it may travel in every request's _meta, and a client can change it
+// mid-session. ClientInfo prefers a name in the request's _meta on any protocol
+// and otherwise falls back to the session's (go-sdk mcp/shared.go,
+// ServerRequest.ClientInfo); under 2026-07-28 the session's is synthesised from
+// the first request (go-sdk mcp/server.go, handle), so reading only the session
+// would pin every later observation to whatever that first request said, an
+// absent name included. clientInfo is optional there, so an absent name is a
+// conforming peer on the newer protocol rather than only a malformed one.
 //
-// Both hops are guarded because both are nilable — the SDK guards
-// InitializeParams the same way in its own code — and an unguarded chain would
-// panic on a client that skipped or malformed the handshake, which is the
-// failure class tolerateNullArguments exists to prevent.
+// ClientInfo tolerates a request with no params or no session, but not a nil
+// request, whose params it reads first; the guard keeps that a "" rather than a
+// panic tearing down the session — the failure class tolerateNullArguments
+// exists to prevent.
 func clientName(req *mcp.CallToolRequest) string {
-	if req == nil || req.Session == nil {
+	if req == nil {
 		return ""
 	}
-	params := req.Session.InitializeParams()
-	if params == nil || params.ClientInfo == nil {
+	info := req.ClientInfo()
+	if info == nil {
 		return ""
 	}
-	return params.ClientInfo.Name
+	return info.Name
 }
 
 // mustSchema builds an input schema for T, panicking on failure.

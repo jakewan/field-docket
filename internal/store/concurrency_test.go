@@ -318,12 +318,15 @@ func TestReviewCountsAgreeWithPageUnderConcurrentWrites(t *testing.T) {
 		}
 		recs, total := page.Records, page.Total
 
-		var classTallied, agentTallied int
+		var classTallied, agentTallied, modelTallied int
 		for _, c := range page.Classes {
 			classTallied += c.Count
 		}
 		for _, a := range page.Agents {
 			agentTallied += a.Count
+		}
+		for _, m := range page.Models {
+			modelTallied += m.Count
 		}
 		if classTallied != total {
 			close(stop)
@@ -337,6 +340,12 @@ func TestReviewCountsAgreeWithPageUnderConcurrentWrites(t *testing.T) {
 			t.Fatalf("agent counts sum to %d but total is %d: "+
 				"the tally and the count came from different snapshots", agentTallied, total)
 		}
+		if modelTallied != total {
+			close(stop)
+			<-done
+			t.Fatalf("model counts sum to %d but total is %d: "+
+				"the tally and the count came from different snapshots", modelTallied, total)
+		}
 		if len(recs) > total {
 			close(stop)
 			<-done
@@ -348,6 +357,76 @@ func TestReviewCountsAgreeWithPageUnderConcurrentWrites(t *testing.T) {
 	close(stop)
 	if err := <-done; err != nil {
 		t.Fatalf("concurrent append: %v", err)
+	}
+}
+
+// TestSeparateProcessesUpgradeAVersion1StoreTogether covers the upgrade every
+// existing store goes through: several sessions starting at once, each running
+// a binary that wants to migrate the same version-1 store.
+//
+// Each child reads the old user_version and tries to add the column. The
+// migration's BEGIN IMMEDIATE is what serialises them across processes; were it
+// to fail, the losers would hit a duplicate column and refuse to open. Every
+// child also records once, so a store left unusable by the race shows up here.
+func TestSeparateProcessesUpgradeAVersion1StoreTogether(t *testing.T) {
+	if testing.Short() {
+		t.Skip("spawns child processes")
+	}
+
+	path := filepath.Join(t.TempDir(), "field-docket.db")
+	const existing = 5
+	versionOneStoreAt(t, path, existing)
+	ctx := context.Background()
+
+	const children = 4
+	var wg sync.WaitGroup
+	failures := make(chan error, children)
+	for c := range children {
+		wg.Go(func() {
+			cmd := exec.CommandContext(ctx, os.Args[0])
+			cmd.Env = append(childEnv(),
+				envWriterDB+"="+path,
+				envWriterTag+"="+fmt.Sprintf("upgrader-%d", c),
+				envWriterCount+"=1",
+			)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				failures <- fmt.Errorf("child %d: %w: %s", c, err, out)
+			}
+		})
+	}
+	// Reap every child before asserting, and before t.TempDir()'s cleanup.
+	wg.Wait()
+	close(failures)
+	for err := range failures {
+		t.Fatalf("%v", err)
+	}
+
+	st := openAt(t, path)
+	var version int
+	if err := st.readDB.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatalf("read user_version: %v", err)
+	}
+	if version != schemaVersion {
+		t.Errorf("user_version = %d, want %d", version, schemaVersion)
+	}
+
+	var modelColumns int
+	if err := st.readDB.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM pragma_table_info('observation') WHERE name = 'model'`,
+	).Scan(&modelColumns); err != nil {
+		t.Fatalf("count model columns: %v", err)
+	}
+	if modelColumns != 1 {
+		t.Errorf("found %d model columns, want 1", modelColumns)
+	}
+
+	page, err := st.List(ctx, Filter{Limit: existing + children})
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if page.Total != existing+children {
+		t.Errorf("total = %d, want %d: the upgrade lost rows or a child's write", page.Total, existing+children)
 	}
 }
 
