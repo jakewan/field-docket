@@ -347,8 +347,7 @@ func TestReviewCountsAgreeWithPageUnderConcurrentWrites(t *testing.T) {
 				"the tally and the count came from different snapshots", agentTallied, total)
 		}
 		if modelTallied != total {
-			close(stop)
-			<-done
+			halt()
 			t.Fatalf("model counts sum to %d but total is %d: "+
 				"the tally and the count came from different snapshots", modelTallied, total)
 		}
