@@ -149,23 +149,24 @@ func tolerateNullArguments(next mcp.MethodHandler) mcp.MethodHandler {
 }
 
 // clientName reports the recording client's name as the peer supplied it with
-// this request, or as it supplied it for the session where the request carried
-// none, or "" when it supplied neither.
+// this request, or, on a protocol whose requests do not carry it, as it supplied
+// it in the session's initialize handshake; "" when the peer supplied none.
 //
 // Derived rather than accepted as input: the caller cannot get it wrong or omit
 // it, and it is one fewer field in the tool contract.
 //
 // Read per request because that is the finest grain the protocol carries it at.
 // Through 2025-11-25 the name arrives once, in the initialize handshake; from
-// 2026-07-28 it may travel in every request's _meta, and a client can change it
-// mid-session. ClientInfo prefers a name in the request's _meta on any protocol
-// and otherwise falls back to the session's (go-sdk mcp/shared.go,
-// ServerRequest.ClientInfo); under 2026-07-28 the session's is synthesised from
-// the latest server/discover, or from the first request where no discover came
-// first (go-sdk mcp/server.go, discover and handle), so reading only the session
-// would pin every later observation to whatever that request said, an absent
-// name included. clientInfo is optional there, so an absent name is a
-// conforming peer on the newer protocol rather than only a malformed one.
+// 2026-07-28 each request describes itself in its _meta, where clientInfo is
+// optional and a client can change it mid-session. ClientInfo prefers a name in
+// the request's _meta on any protocol and otherwise falls back to the session's
+// (go-sdk mcp/shared.go, ServerRequest.ClientInfo) — a fallback its own doc
+// comment describes as meant for older-protocol requests. Under 2026-07-28 the
+// session's identity is synthesised from the latest server/discover, or from the
+// first request where no discover came first (go-sdk mcp/server.go, discover and
+// handle), so falling back there would store another request's name on an
+// observation whose own request carried none. A request on that protocol is
+// therefore taken at its word, and one carrying no name records "".
 //
 // ClientInfo tolerates a request with no params or no session, but not a nil
 // request, whose params it reads first; the guard keeps that a "" rather than a
@@ -175,11 +176,35 @@ func clientName(req *mcp.CallToolRequest) string {
 	if req == nil {
 		return ""
 	}
+	if describesItself(req) {
+		if _, named := req.Params.GetMeta()[mcp.MetaKeyClientInfo]; !named {
+			return ""
+		}
+	}
 	info := req.ClientInfo()
 	if info == nil {
 		return ""
 	}
 	return info.Name
+}
+
+// selfDescribingProtocol is the first protocol version whose requests carry the
+// client's identity in their own _meta. It mirrors the go-sdk's unexported
+// protocolVersion20260728, which validateRequestMeta (go-sdk mcp/shared.go)
+// compares the same way: protocol versions are ISO dates, so string order is
+// release order. If the SDK moved that boundary, a request it treats as
+// self-describing could still reach the session fallback here, or the reverse.
+const selfDescribingProtocol = "2026-07-28"
+
+// describesItself reports whether req follows a protocol whose requests carry
+// the client's identity themselves, judged from the request's own _meta as the
+// SDK judges it.
+func describesItself(req *mcp.CallToolRequest) bool {
+	if req.Params == nil {
+		return false
+	}
+	v, ok := req.Params.GetMeta()[mcp.MetaKeyProtocolVersion].(string)
+	return ok && v >= selfDescribingProtocol
 }
 
 // mustSchema builds an input schema for T, panicking on failure.

@@ -23,7 +23,8 @@ All filters are optional and combine with AND. total reports the size of the ` +
 	`already in use.
 
 Each observation's agent is the client name its recording request supplied, ` +
-	`or its session's where the request carried none, attributed automatically ` +
+	`or, on protocols before 2026-07-28, its session's initialize handshake; ` +
+	`it is attributed automatically ` +
 	`rather than passed by the caller. ` +
 	`agent_counts tallies the entire match by agent, alongside class_counts; ` +
 	`combine the agent filter with class_counts to see which classes one client ` +

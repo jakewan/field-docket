@@ -252,6 +252,44 @@ func TestRecordAttributesTheClientOverTheHandshake(t *testing.T) {
 	}
 }
 
+// TestRecordLeavesAgentEmptyWhenARequestNamesNoClient pins where the session
+// fallback stops. Under 2026-07-28 each request describes itself and its
+// clientInfo is optional, while the SDK still builds session state from an
+// earlier request, so falling back to it would store another request's name on
+// an observation whose own request carried none.
+func TestRecordLeavesAgentEmptyWhenARequestNamesNoClient(t *testing.T) {
+	st := newTestStore(t)
+	srv := New(st, nil)
+	c := newRawClient(t, srv)
+
+	requestMeta := func(name string) map[string]any {
+		m := map[string]any{
+			mcp.MetaKeyProtocolVersion:    "2026-07-28",
+			mcp.MetaKeyClientCapabilities: map[string]any{},
+		}
+		if name != "" {
+			m[mcp.MetaKeyClientInfo] = map[string]any{"name": name, "version": "0"}
+		}
+		return m
+	}
+	named := validRecord()
+	named["class"] = "named"
+	c.record("named", named, requestMeta("named-client"))
+	unnamed := validRecord()
+	unnamed["class"] = "unnamed"
+	c.record("unnamed", unnamed, requestMeta(""))
+
+	got := review(t, connect(t, srv), nil)
+	agents := make(map[string]string)
+	for _, o := range got.Observations {
+		agents[o.Class] = o.Agent
+	}
+	want := map[string]string{"named": "named-client", "unnamed": ""}
+	if !maps.Equal(agents, want) {
+		t.Errorf("agent by class = %v, want %v", agents, want)
+	}
+}
+
 // TestRecordAttributesEachRequestsClient pins the grain attribution is taken
 // at. Under 2026-07-28 client identity travels with every request, so two calls
 // in one session can carry different names, and each observation records the
