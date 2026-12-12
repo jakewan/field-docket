@@ -161,9 +161,10 @@ func tolerateNullArguments(next mcp.MethodHandler) mcp.MethodHandler {
 // mid-session. ClientInfo prefers a name in the request's _meta on any protocol
 // and otherwise falls back to the session's (go-sdk mcp/shared.go,
 // ServerRequest.ClientInfo); under 2026-07-28 the session's is synthesised from
-// the first request (go-sdk mcp/server.go, handle), so reading only the session
-// would pin every later observation to whatever that first request said, an
-// absent name included. clientInfo is optional there, so an absent name is a
+// the latest server/discover, or from the first request where no discover came
+// first (go-sdk mcp/server.go, discover and handle), so reading only the session
+// would pin every later observation to whatever that request said, an absent
+// name included. clientInfo is optional there, so an absent name is a
 // conforming peer on the newer protocol rather than only a malformed one.
 //
 // ClientInfo tolerates a request with no params or no session, but not a nil

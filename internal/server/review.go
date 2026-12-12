@@ -31,13 +31,14 @@ Each observation's agent is the client name its recording request supplied, ` +
 	`entry, are counted under an empty agent in agent_counts, and cannot be ` +
 	`selected with the agent filter.
 
-Each observation's model is the model its recording agent reported it was ` +
+Each observation's model is the model the agent that recorded it reported it was ` +
 	`running as: self-reported and unverified, so read a comparison across ` +
 	`models with that in mind, and expect one model to appear under more than ` +
 	`one spelling where harnesses name it differently. model_counts tallies the ` +
-	`entire match by model. Its "" bucket counts observations whose agent ` +
-	`reported no model; its null bucket counts observations recorded before the ` +
-	`store had a model field, which carry no answer either way. Neither bucket ` +
+	`entire match by model. Its "" bucket counts observations whose caller ` +
+	`reported no model; its null bucket counts observations written while the store had ` +
+	`no model field, or by an older binary still running after it gained one, ` +
+	`which carry no answer either way. Neither bucket ` +
 	`can be selected with the model filter, and observations in either omit model.
 
 To page backward, pass the last returned observation's recorded_at as before ` +
@@ -68,7 +69,7 @@ type reviewInput struct {
 	ScopeKind string `json:"scope_kind,omitempty" jsonschema:"restrict to observations at this scope"`
 	ScopeRef  string `json:"scope_ref,omitempty"  jsonschema:"restrict to observations that arose in this project, as owner/repo; trimmed and lowercased before matching, as scope_ref is on record"`
 	Agent     string `json:"agent,omitempty"      jsonschema:"restrict to observations recorded by this client, matched byte for byte against the values agent_counts reports; an empty value applies no filter, so observations recorded with no client name are counted but cannot be selected"`
-	Model     string `json:"model,omitempty"      jsonschema:"restrict to observations whose agent reported this model; trimmed and lowercased before matching, as model is on record; an empty value applies no filter"`
+	Model     string `json:"model,omitempty"      jsonschema:"restrict to observations recorded with this model; trimmed and lowercased before matching, as model is on record; an empty value applies no filter"`
 	Since     string `json:"since,omitempty"      jsonschema:"restrict to observations recorded at or after this RFC 3339 timestamp"`
 	Before    string `json:"before,omitempty"     jsonschema:"paging cursor: the recorded_at of the last observation from the previous page; pass with before_id"`
 	BeforeID  string `json:"before_id,omitempty"  jsonschema:"paging cursor: the id of the last observation from the previous page; pass with before"`

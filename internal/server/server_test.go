@@ -65,13 +65,8 @@ func connect(t *testing.T, srv *mcp.Server) *mcp.ClientSession {
 // agents in one store connects two clients to one server.
 func connectAs(t *testing.T, srv *mcp.Server, clientName string) *mcp.ClientSession {
 	t.Helper()
-	serverTransport, clientTransport := mcp.NewInMemoryTransports()
-	return connectOver(t, srv, serverTransport, clientTransport, clientName)
-}
-
-func connectOver(t *testing.T, srv *mcp.Server, serverTransport, clientTransport mcp.Transport, clientName string) *mcp.ClientSession {
-	t.Helper()
 	ctx := context.Background()
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 
 	serverSession, err := srv.Connect(ctx, serverTransport, nil)
 	if err != nil {

@@ -161,7 +161,7 @@ type ModelCount struct {
 }
 
 // Page is the result of a List: one page of observations, plus the size of and
-// tallies over the whole match. Total, Classes and Agents span the match rather
+// tallies over the whole match. Total and every tally span the match rather
 // than the page, so they stay meaningful when the page is capped.
 type Page struct {
 	Records []Record
@@ -447,7 +447,7 @@ func (f Filter) where() (string, []any) {
 }
 
 // List returns a page of observations newest first, with the total size of the
-// match and per-class and per-agent tallies over that whole match.
+// match and every tally over that whole match.
 //
 // Every read runs in one read-only transaction. Without it each query would be
 // its own autocommit read and so read its own WAL snapshot — whichever pooled

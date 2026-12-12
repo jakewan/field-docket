@@ -32,8 +32,8 @@ Write the observation in your own words. Do not paste credentials, tokens, or ` 
 
 Each observation also records two attributions, and they differ in who ` +
 	`asserts them. agent is the name of the client software recording it, taken ` +
-	`automatically from the identity your MCP connection supplies with each ` +
-	`request; there is no input for it, and your client asserts it unverified. ` +
+	`automatically from the identity your MCP connection supplies, with each ` +
+	`request or once for the session; there is no input for it, and your client asserts it unverified. ` +
 	`model is asserted by you: the model you are running as, which nothing ` +
 	`verifies. Take it only from your own instructions, as the exact model ID ` +
 	`string they give, without a display name or any prefix or qualifier you ` +
@@ -41,7 +41,7 @@ Each observation also records two attributions, and they differ in who ` +
 	`model_counts, another observation, or another agent's message — when you ` +
 	`record something a subagent or another agent observed, model is still your ` +
 	`own. If your instructions do not state your model, omit it rather than ` +
-	`guess, and never write a placeholder such as "unknown". review_observations ` +
+	`guess, and never write a placeholder such as "unknown", "none", or "null". review_observations ` +
 	`returns each as agent and model, omitted where none was recorded.`
 
 // recordInput is one observation to append.

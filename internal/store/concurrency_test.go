@@ -428,6 +428,26 @@ func TestSeparateProcessesUpgradeAVersion1StoreTogether(t *testing.T) {
 	if page.Total != existing+children {
 		t.Errorf("total = %d, want %d: the upgrade lost rows or a child's write", page.Total, existing+children)
 	}
+
+	// Every pre-existing row survives as it was written, still reading as
+	// predating the field, and every child's write lands as a recorded empty
+	// model. A migration that rewrote existing rows would keep the total and
+	// fail here.
+	var predating, upgraders int
+	for _, r := range page.Records {
+		switch {
+		case r.Class == "legacy" && r.PredatesModel && r.Text == "Written by a version-1 binary.":
+			predating++
+		case strings.HasPrefix(r.Class, "upgrader-") && !r.PredatesModel && r.Model == "":
+			upgraders++
+		}
+	}
+	if predating != existing {
+		t.Errorf("%d version-1 rows read intact and predating the model field, want %d", predating, existing)
+	}
+	if upgraders != children {
+		t.Errorf("%d children's rows recorded an empty model, want %d", upgraders, children)
+	}
 }
 
 // TestConcurrentOpensAgreeOnSchemaVersion covers the cold-start race: several
