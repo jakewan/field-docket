@@ -309,9 +309,8 @@ func TestReviewCountsAgreeWithPageUnderConcurrentWrites(t *testing.T) {
 		}
 	}()
 
-	// halt stops the writer before a reader failure ends the test, reporting
-	// the writer's own error too so a failing append is not masked by the
-	// assertion it caused.
+	// halt stops the writer and reports its own error too, so a failing append
+	// is still surfaced when a reader failure ends the test first.
 	halt := func() {
 		close(stop)
 		if werr := <-done; werr != nil {
