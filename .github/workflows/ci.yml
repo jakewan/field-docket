@@ -96,7 +96,7 @@ jobs:
       # intentional duplication of the pin in mise.toml. Keep the two in lockstep.
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
-          version: v2.13.2
+          version: v2.16.0
 
   # Validate the release config on PRs that could affect it. `goreleaser check`
   # is only a syntax linter, so a snapshot *build* follows — it resolves the

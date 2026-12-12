@@ -5,11 +5,11 @@
 lockfile = true
 
 [tools]
-go = "1.27.1"
+go = "1.27.5"
 # The golangci-lint version is pinned identically here and in the CI workflow's
 # golangci-lint-action `version:` — treat them as one atomic value so local and
 # CI lint run the same binary against the same config schema.
-golangci-lint = "2.13.2"
+golangci-lint = "2.16.0"
 just = "1.58.0"
 lefthook = "2.1.12"
 # goreleaser backs `just release-check`. It is pinned here rather than assumed
