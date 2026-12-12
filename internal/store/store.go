@@ -90,6 +90,10 @@ type Observation struct {
 	ScopeRef  string
 	Subject   string
 	Agent     string
+
+	// Model is the model the caller reports it is running as, or "" when it
+	// reported none.
+	Model string
 }
 
 // Record is a persisted observation, as read back.
@@ -97,6 +101,11 @@ type Record struct {
 	ID         string
 	RecordedAt string
 	Observation
+
+	// PredatesModel marks a row written while the store had no model column,
+	// so it carries no answer either way; Model is "" on such a row. It is
+	// distinct from a caller that omitted the model, which is a recorded "".
+	PredatesModel bool
 }
 
 // Filter narrows a List. Every field is optional; set fields combine with AND.
@@ -109,6 +118,10 @@ type Filter struct {
 	// it supplied it, unnormalised, and the agent tally groups on that value,
 	// so an exact match selects exactly one tally bucket.
 	Agent string
+
+	// Model is compared exactly. Callers normalise it the way the record path
+	// does, so it matches the stored value.
+	Model string
 
 	// Since restricts to observations recorded at or after this instant.
 	Since time.Time
@@ -137,14 +150,25 @@ type AgentCount struct {
 	Count int
 }
 
+// ModelCount is one row of the per-model tally over a filtered match. An
+// empty Model is the bucket for observations whose caller reported none, and
+// PredatesModel the bucket for rows written while the store had no model
+// column; the two are never merged.
+type ModelCount struct {
+	Model         string
+	PredatesModel bool
+	Count         int
+}
+
 // Page is the result of a List: one page of observations, plus the size of and
-// tallies over the whole match. Total, Classes and Agents span the match rather
+// tallies over the whole match. Total and every tally span the match rather
 // than the page, so they stay meaningful when the page is capped.
 type Page struct {
 	Records []Record
 	Total   int
 	Classes []ClassCount
 	Agents  []AgentCount
+	Models  []ModelCount
 }
 
 // Store is a handle on the observation database.
@@ -359,12 +383,12 @@ func (s *Store) Append(ctx context.Context, o Observation) (Record, error) {
 	rec := Record{ID: id, RecordedAt: formatTime(at), Observation: o}
 
 	const insert = `INSERT INTO observation
-		(id, recorded_at, class, observation, scope_kind, scope_ref, subject, agent)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+		(id, recorded_at, class, observation, scope_kind, scope_ref, subject, agent, model)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
 	if _, ierr := s.writeDB.ExecContext(ctx, insert,
 		rec.ID, rec.RecordedAt, o.Class, o.Text,
-		o.ScopeKind, o.ScopeRef, o.Subject, o.Agent,
+		o.ScopeKind, o.ScopeRef, o.Subject, o.Agent, o.Model,
 	); ierr != nil {
 		return Record{}, fmt.Errorf("recording observation: %w", ierr)
 	}
@@ -391,6 +415,10 @@ func (f Filter) where() (string, []any) {
 	if f.Agent != "" {
 		clauses = append(clauses, "agent = ?")
 		args = append(args, f.Agent)
+	}
+	if f.Model != "" {
+		clauses = append(clauses, "model = ?")
+		args = append(args, f.Model)
 	}
 	if !f.Since.IsZero() {
 		clauses = append(clauses, "recorded_at >= ?")
@@ -419,7 +447,7 @@ func (f Filter) where() (string, []any) {
 }
 
 // List returns a page of observations newest first, with the total size of the
-// match and per-class and per-agent tallies over that whole match.
+// match and every tally over that whole match.
 //
 // Every read runs in one read-only transaction. Without it each query would be
 // its own autocommit read and so read its own WAL snapshot — whichever pooled
@@ -445,7 +473,7 @@ func (s *Store) List(ctx context.Context, f Filter) (page Page, err error) {
 
 	predicate, args := f.where()
 
-	const columns = `id, recorded_at, class, observation, scope_kind, scope_ref, subject, agent`
+	const columns = `id, recorded_at, class, observation, scope_kind, scope_ref, subject, agent, model`
 	pageQuery := `SELECT ` + columns + ` FROM observation` + predicate +
 		` ORDER BY recorded_at DESC, id DESC LIMIT ?`
 
@@ -457,13 +485,15 @@ func (s *Store) List(ctx context.Context, f Filter) (page Page, err error) {
 	recs := make([]Record, 0, limit)
 	for rows.Next() {
 		var r Record
+		var model sql.NullString
 		if serr := rows.Scan(
 			&r.ID, &r.RecordedAt, &r.Class, &r.Text,
-			&r.ScopeKind, &r.ScopeRef, &r.Subject, &r.Agent,
+			&r.ScopeKind, &r.ScopeRef, &r.Subject, &r.Agent, &model,
 		); serr != nil {
 			return Page{}, errors.Join(
 				fmt.Errorf("decoding observation: %w", serr), rows.Close())
 		}
+		r.Model, r.PredatesModel = model.String, !model.Valid
 		recs = append(recs, r)
 	}
 	// rows.Err() reports a failure that ended iteration early. Skipping it would
@@ -491,7 +521,7 @@ func (s *Store) List(ctx context.Context, f Filter) (page Page, err error) {
 	}
 	classes := make([]ClassCount, 0, len(classRows))
 	for _, r := range classRows {
-		classes = append(classes, ClassCount{Class: r.value, Count: r.count})
+		classes = append(classes, ClassCount{Class: r.value.String, Count: r.count})
 	}
 
 	agentRows, agentErr := tally(ctx, tx, tallyByAgent, predicate, args)
@@ -500,10 +530,21 @@ func (s *Store) List(ctx context.Context, f Filter) (page Page, err error) {
 	}
 	agents := make([]AgentCount, 0, len(agentRows))
 	for _, r := range agentRows {
-		agents = append(agents, AgentCount{Agent: r.value, Count: r.count})
+		agents = append(agents, AgentCount{Agent: r.value.String, Count: r.count})
 	}
 
-	return Page{Records: recs, Total: total, Classes: classes, Agents: agents}, nil
+	modelRows, modelErr := tally(ctx, tx, tallyByModel, predicate, args)
+	if modelErr != nil {
+		return Page{}, modelErr
+	}
+	models := make([]ModelCount, 0, len(modelRows))
+	for _, r := range modelRows {
+		models = append(models, ModelCount{
+			Model: r.value.String, PredatesModel: !r.value.Valid, Count: r.count,
+		})
+	}
+
+	return Page{Records: recs, Total: total, Classes: classes, Agents: agents, Models: models}, nil
 }
 
 // tallyColumn names a column a review tallies by. It is interpolated into SQL,
@@ -515,11 +556,14 @@ type tallyColumn string
 const (
 	tallyByClass tallyColumn = "class"
 	tallyByAgent tallyColumn = "agent"
+	tallyByModel tallyColumn = "model"
 )
 
 // tallyRow is one group of a tally: a column value and how many rows hold it.
+// The value is nullable because a column added by a later migration is NULL on
+// rows written before it, and GROUP BY keeps those as a group of their own.
 type tallyRow struct {
-	value string
+	value sql.NullString
 	count int
 }
 

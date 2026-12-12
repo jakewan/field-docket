@@ -31,6 +31,14 @@ func withField(base map[string]any, key string, value any) map[string]any {
 	return out
 }
 
+// explicitNull sets key to JSON null. withField cannot express it, since a nil
+// value there means omit the key.
+func explicitNull(base map[string]any, key string) map[string]any {
+	out := maps.Clone(base)
+	out[key] = nil
+	return out
+}
+
 func TestServerReportsIdentity(t *testing.T) {
 	cs := newTestSession(t)
 
@@ -218,17 +226,168 @@ func TestRecordAttributesTheCallingClient(t *testing.T) {
 	if len(got.Observations) != 1 {
 		t.Fatalf("returned %d observations, want 1", len(got.Observations))
 	}
-	// connect dials as "test-client"; the value comes from the handshake rather
-	// than from anything the caller passed.
+	// connect dials as "test-client", and the SDK client sends that name with
+	// each request's metadata; the value comes from the connection rather than
+	// from anything the caller passed.
 	if got.Observations[0].Agent != "test-client" {
 		t.Errorf("agent = %q, want %q", got.Observations[0].Agent, "test-client")
 	}
 }
 
+// TestRecordAttributesTheClientOverTheHandshake covers a client on a protocol
+// older than 2026-07-28, whose name arrives once, in the initialize handshake,
+// and never with a request.
+func TestRecordAttributesTheClientOverTheHandshake(t *testing.T) {
+	st := newTestStore(t)
+	srv := New(st, nil)
+
+	recordOverHandshake(t, srv, "handshake-client", validRecord())
+
+	got := review(t, connect(t, srv), nil)
+	if len(got.Observations) != 1 {
+		t.Fatalf("returned %d observations, want 1", len(got.Observations))
+	}
+	if got.Observations[0].Agent != "handshake-client" {
+		t.Errorf("agent = %q, want %q", got.Observations[0].Agent, "handshake-client")
+	}
+}
+
+// TestRecordLeavesAgentEmptyWhenARequestNamesNoClient pins where the session
+// fallback stops. Under 2026-07-28 each request describes itself and its
+// clientInfo is optional, while the SDK still builds session state from an
+// earlier request, so falling back to it would store another request's name on
+// an observation whose own request carried none — whether that request declares
+// the newer protocol or carries no _meta at all.
+func TestRecordLeavesAgentEmptyWhenARequestNamesNoClient(t *testing.T) {
+	st := newTestStore(t)
+	srv := New(st, nil)
+	c := newRawClient(t, srv)
+
+	requestMeta := func(name string) map[string]any {
+		m := map[string]any{
+			mcp.MetaKeyProtocolVersion:    "2026-07-28",
+			mcp.MetaKeyClientCapabilities: map[string]any{},
+		}
+		if name != "" {
+			m[mcp.MetaKeyClientInfo] = map[string]any{"name": name, "version": "0"}
+		}
+		return m
+	}
+	named := validRecord()
+	named["class"] = "named"
+	c.record("named", named, requestMeta("named-client"))
+	unnamed := validRecord()
+	unnamed["class"] = "unnamed"
+	c.record("unnamed", unnamed, requestMeta(""))
+	// A request with no _meta at all reads to the SDK as an older-protocol
+	// request, and it passes the initialization gate because the named request
+	// filled in the session; no initialize handshake ever named a client.
+	bare := validRecord()
+	bare["class"] = "bare"
+	c.record("bare", bare, nil)
+
+	got := review(t, connect(t, srv), nil)
+	agents := make(map[string]string)
+	for _, o := range got.Observations {
+		agents[o.Class] = o.Agent
+	}
+	want := map[string]string{"named": "named-client", "unnamed": "", "bare": ""}
+	if !maps.Equal(agents, want) {
+		t.Errorf("agent by class = %v, want %v", agents, want)
+	}
+}
+
+// TestRecordAttributesEachRequestsClient pins the grain attribution is taken
+// at. Under 2026-07-28 client identity travels with every request, so two calls
+// in one session can carry different names, and each observation records the
+// name its own request carried rather than whatever the session saw first.
+func TestRecordAttributesEachRequestsClient(t *testing.T) {
+	cs := newTestSession(t)
+
+	if res := callTool(t, cs, "record_observation", validRecord()); res.IsError {
+		t.Fatalf("record failed: %s", errorText(t, res))
+	}
+
+	// The SDK client fills the clientInfo key only when the caller has not
+	// (go-sdk mcp/client.go, injectRequestMeta), so setting it here is what a
+	// client whose identity changed mid-session would send.
+	params := &mcp.CallToolParams{Name: "record_observation", Arguments: validRecord()}
+	params.SetMeta(map[string]any{
+		"io.modelcontextprotocol/clientInfo": map[string]any{"name": "other-client", "version": "0"},
+	})
+	res, err := cs.CallTool(context.Background(), params)
+	if err != nil {
+		t.Fatalf("call record_observation: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("record failed: %s", errorText(t, res))
+	}
+
+	got := review(t, cs, nil)
+	if len(got.Observations) != 2 {
+		t.Fatalf("returned %d observations, want 2", len(got.Observations))
+	}
+	// Most recent first.
+	if got.Observations[0].Agent != "other-client" {
+		t.Errorf("second call's agent = %q, want %q", got.Observations[0].Agent, "other-client")
+	}
+	if got.Observations[1].Agent != "test-client" {
+		t.Errorf("first call's agent = %q, want %q", got.Observations[1].Agent, "test-client")
+	}
+}
+
+func TestRecordStoresSelfReportedModel(t *testing.T) {
+	cs := newTestSession(t)
+
+	// A grouping key like class, so case and surrounding whitespace are
+	// normalised rather than splitting one model into several buckets.
+	if res := callTool(t, cs, "record_observation",
+		withField(validRecord(), "model", "  Example-Model-1 ")); res.IsError {
+		t.Fatalf("record failed: %s", errorText(t, res))
+	}
+
+	got := review(t, cs, nil)
+	if len(got.Observations) != 1 {
+		t.Fatalf("returned %d observations, want 1", len(got.Observations))
+	}
+	if got.Observations[0].Model != "example-model-1" {
+		t.Errorf("model = %q, want %q", got.Observations[0].Model, "example-model-1")
+	}
+}
+
+func TestRecordWithoutModelOmitsIt(t *testing.T) {
+	cs := newTestSession(t)
+
+	if res := callTool(t, cs, "record_observation", validRecord()); res.IsError {
+		t.Fatalf("record failed: %s", errorText(t, res))
+	}
+
+	// Asserted on the wire: a decoded struct reads a missing key and an empty
+	// one alike.
+	res := callTool(t, cs, "review_observations", nil)
+	raw, err := json.Marshal(res.StructuredContent)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var wire struct {
+		Observations []map[string]json.RawMessage `json:"observations"`
+	}
+	if uerr := json.Unmarshal(raw, &wire); uerr != nil {
+		t.Fatalf("decode: %v", uerr)
+	}
+	if len(wire.Observations) != 1 {
+		t.Fatalf("returned %d observations, want 1", len(wire.Observations))
+	}
+	if m, ok := wire.Observations[0]["model"]; ok {
+		t.Errorf("observation recorded without a model carries model %s, want the key omitted", m)
+	}
+}
+
 func TestClientNameToleratesAMissingHandshake(t *testing.T) {
-	// Both hops are nilable, and a panic here would tear down the session rather
-	// than failing one call. Driving this through a real client is not possible —
-	// the SDK always sends ClientInfo — so the guard is exercised directly.
+	// A request, its params, and its session are each nilable, and a panic here
+	// would tear down the session rather than failing one call. Driving this
+	// through a real client is not possible — the SDK always sends ClientInfo —
+	// so the guard is exercised directly.
 	if got := clientName(nil); got != "" {
 		t.Errorf("clientName(nil) = %q, want empty", got)
 	}
@@ -284,6 +443,11 @@ func TestRecordRefusesOnlyMalformedInput(t *testing.T) {
 		{"missing class", withField(validRecord(), "class", nil), true},
 		{"unknown scope_kind", withField(validRecord(), "scope_kind", "galaxy"), true},
 		{"project scope without scope_ref", withField(validRecord(), "scope_ref", nil), true},
+		// A JSON null is not a string, so the schema refuses it before the
+		// handler runs, exactly as it does for subject. Refused as malformed,
+		// never for what it names.
+		{"null model", explicitNull(validRecord(), "model"), true},
+		{"null subject", explicitNull(validRecord(), "subject"), true},
 
 		// Everything else is accepted. These are the cases a state-derived
 		// refusal would break.
@@ -296,6 +460,9 @@ func TestRecordRefusesOnlyMalformedInput(t *testing.T) {
 		{"novel class", withField(validRecord(), "class", "some-class-never-seen-before"), false},
 		{"duplicate of an existing observation", validRecord(), false},
 		{"with a subject", withField(validRecord(), "subject", "internal/store/store.go"), false},
+		{"with a model", withField(validRecord(), "model", "example-model-1"), false},
+		{"with a model never seen before", withField(validRecord(), "model", "some-model-never-seen-before"), false},
+		{"with a blank model", withField(validRecord(), "model", "   "), false},
 		{"unusually long observation", withField(validRecord(), "observation",
 			strings.Repeat("a very long observation. ", 200)), false},
 	}

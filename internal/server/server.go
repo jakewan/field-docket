@@ -6,7 +6,8 @@
 // scope, or a subject; those are caller-defined strings, stored and returned
 // without interpretation. (Surrounding whitespace and — for the caller-written
 // grouping keys, class and scope_ref — case are normalised on write, which is
-// not interpretation: no value is ever rejected for its content. agent is also
+// not interpretation: no value is ever rejected for its content. model is a
+// caller-written grouping key too, and normalised the same way. agent is also
 // grouped, but it is the client's own name rather than something the caller
 // writes, so it is stored as supplied and matched exactly.) Deciding what a
 // body of observations means is the calling agent's job, and will become a
@@ -147,33 +148,89 @@ func tolerateNullArguments(next mcp.MethodHandler) mcp.MethodHandler {
 	}
 }
 
-// clientName reports the recording client's name as the peer supplied it, or ""
-// when it did not.
+// clientName reports the recording client's name as the peer supplied it with
+// this request, or, for a request that carries none on a protocol whose requests
+// do not describe themselves, as it supplied it in the session's initialize
+// handshake; "" when neither supplied one.
 //
 // Derived rather than accepted as input: the caller cannot get it wrong or omit
 // it, and it is one fewer field in the tool contract.
 //
-// Where the name comes from depends on the negotiated protocol version: the
-// initialize handshake through 2025-11-25, which requires clientInfo, and
-// per-request _meta from 2026-07-28, where that handshake no longer exists and
-// the SDK synthesises InitializeParams from the metadata instead (go-sdk
-// mcp/shared.go, validateRequestMeta). clientInfo is optional there, so an
-// absent name is a conforming peer on the newer protocol rather than only a
-// malformed one.
+// Read per request because that is the finest grain the protocol carries it at.
+// Through 2025-11-25 the name arrives once, in the initialize handshake; from
+// 2026-07-28 each request describes itself in its _meta, where clientInfo is
+// optional and a client can change it mid-session.
 //
-// Both hops are guarded because both are nilable — the SDK guards
-// InitializeParams the same way in its own code — and an unguarded chain would
-// panic on a client that skipped or malformed the handshake, which is the
-// failure class tolerateNullArguments exists to prevent.
+// It does not use ServerRequest.ClientInfo (go-sdk mcp/shared.go), whose
+// fallback reads whatever session state the SDK holds: under 2026-07-28 that
+// state is synthesised from the latest server/discover or the first request
+// (go-sdk mcp/server.go, discover and handle), so the fallback would store
+// another request's name on an observation whose own request carried none —
+// including a later request with no _meta at all, which the SDK reads as an
+// older-protocol request and admits because that synthesised state exists.
+//
+// A nil request or one with no params or no session reads as carrying no name,
+// rather than a panic tearing down the session — the failure class
+// tolerateNullArguments exists to prevent.
 func clientName(req *mcp.CallToolRequest) string {
-	if req == nil || req.Session == nil {
+	if req == nil {
 		return ""
 	}
-	params := req.Session.InitializeParams()
-	if params == nil || params.ClientInfo == nil {
+	var meta map[string]any
+	if req.Params != nil {
+		meta = req.Params.GetMeta()
+	}
+	if v, named := meta[mcp.MetaKeyClientInfo]; named {
+		return metaClientName(v)
+	}
+	if v, ok := meta[mcp.MetaKeyProtocolVersion].(string); ok && v >= selfDescribingProtocol {
 		return ""
 	}
-	return params.ClientInfo.Name
+	return handshakeClientName(req.Session)
+}
+
+// selfDescribingProtocol is the first protocol version whose requests carry the
+// client's identity in their own _meta. It mirrors the go-sdk's unexported
+// protocolVersion20260728, which validateRequestMeta (go-sdk mcp/shared.go)
+// compares the same way: protocol versions are ISO dates, so string order is
+// release order. If the SDK moved that boundary, a request it treats as
+// self-describing could still reach the handshake fallback here, or the
+// reverse.
+const selfDescribingProtocol = "2026-07-28"
+
+// metaClientName decodes the name from a request's clientInfo value. The SDK has
+// already refused an undecodable one on a request declaring selfDescribingProtocol
+// or later; on any other request an undecodable value is a name that did not
+// arrive, so it reads as "" rather than reaching for the session's.
+func metaClientName(v any) string {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return ""
+	}
+	var info mcp.Implementation
+	if json.Unmarshal(raw, &info) != nil {
+		return ""
+	}
+	return info.Name
+}
+
+// handshakeClientName reports the client name from the session's initialize
+// handshake, and "" for session state the SDK synthesised from a newer-protocol
+// request. The protocol version recorded with that state tells them apart:
+// server/discover and a first request are admitted only at selfDescribingProtocol
+// or later (go-sdk mcp/server.go, handle), while initialize records the version
+// the client asked for. A client that asked initialize for selfDescribingProtocol
+// or later is negotiated down to an older version yet reads here as having no
+// handshake name, which loses a name rather than misattributing one.
+func handshakeClientName(ss *mcp.ServerSession) string {
+	if ss == nil {
+		return ""
+	}
+	p := ss.InitializeParams()
+	if p == nil || p.ClientInfo == nil || p.ProtocolVersion >= selfDescribingProtocol {
+		return ""
+	}
+	return p.ClientInfo.Name
 }
 
 // mustSchema builds an input schema for T, panicking on failure.

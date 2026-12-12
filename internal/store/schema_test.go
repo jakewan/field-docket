@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -154,6 +155,137 @@ func chmod(t *testing.T, path string, mode fs.FileMode) {
 	t.Helper()
 	if err := os.Chmod(path, mode); err != nil {
 		t.Fatalf("chmod %s: %v", path, err)
+	}
+}
+
+// versionOneStoreAt builds the store a binary from before migration 2 left
+// behind: schema version 1, holding rows rows written with that version's
+// column list.
+//
+// It runs the version-1 step of the ladder itself rather than going through
+// Open, which would carry the store past version 1. The file is created 0600
+// first, as Open does, so the store matches what a real one looks like on disk.
+func versionOneStoreAt(t *testing.T, path string, rows int) {
+	t.Helper()
+	ctx := context.Background()
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatalf("create store file: %v", err)
+	}
+	if cerr := f.Close(); cerr != nil {
+		t.Fatalf("close store file: %v", cerr)
+	}
+
+	db, err := sql.Open("sqlite", dsn(path, true))
+	if err != nil {
+		t.Fatalf("open raw handle: %v", err)
+	}
+	defer func() {
+		if cerr := db.Close(); cerr != nil {
+			t.Errorf("close raw handle: %v", cerr)
+		}
+	}()
+	for _, stmt := range migrations[0].stmts {
+		if _, eerr := db.ExecContext(ctx, stmt); eerr != nil {
+			t.Fatalf("apply version 1: %v", eerr)
+		}
+	}
+	if _, eerr := db.ExecContext(ctx, "PRAGMA user_version = 1"); eerr != nil {
+		t.Fatalf("set version 1: %v", eerr)
+	}
+	for i := range rows {
+		insertVersionOneRow(t, db, "v1-"+strconv.Itoa(i))
+	}
+}
+
+// insertVersionOneRow writes a row the way a version-1 binary does: naming
+// exactly the version-1 columns, so a column added later takes whatever the
+// schema gives a row that does not mention it.
+func insertVersionOneRow(t *testing.T, db *sql.DB, id string) {
+	t.Helper()
+	if _, err := db.ExecContext(context.Background(), `INSERT INTO observation
+		(id, recorded_at, class, observation, scope_kind, scope_ref, subject, agent)
+		VALUES (?, '2026-01-01T00:00:00.000Z', 'legacy', 'Written by a version-1 binary.', 'user', '', '', 'old-client')`,
+		id); err != nil {
+		t.Fatalf("insert version-1 row: %v", err)
+	}
+}
+
+// TestOpenMigratesAVersion1Store pins the store's first migration against a
+// store that holds rows, which is the case every existing installation is in.
+//
+// The model column distinguishes three states, and the distinction is what
+// makes the field's history readable in a store that can never be rewritten:
+// a row written before the field existed, or by a version-1 binary still
+// running after the upgrade, reads as predating it; a caller that omitted the
+// field reads as an empty model; and a reported model reads as itself.
+func TestOpenMigratesAVersion1Store(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "field-docket.db")
+	versionOneStoreAt(t, path, 1)
+	ctx := context.Background()
+
+	st := openAt(t, path)
+
+	var version int
+	if err := st.readDB.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatalf("read user_version: %v", err)
+	}
+	if version != schemaVersion {
+		t.Errorf("user_version = %d, want %d", version, schemaVersion)
+	}
+
+	reported := sample("reported")
+	reported.Model = "example-model-1"
+	if _, err := st.Append(ctx, reported); err != nil {
+		t.Fatalf("append with a model: %v", err)
+	}
+	if _, err := st.Append(ctx, sample("omitted")); err != nil {
+		t.Fatalf("append without a model: %v", err)
+	}
+	// A version-1 binary that was already running when the upgrade happened
+	// keeps writing with its own column list.
+	insertVersionOneRow(t, st.writeDB, "v1-straggler")
+
+	page, err := st.List(ctx, Filter{Limit: 10})
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if page.Total != 4 {
+		t.Fatalf("total = %d, want 4: the migration must keep every existing row", page.Total)
+	}
+
+	for _, r := range page.Records {
+		switch r.Class {
+		case "legacy":
+			if !r.PredatesModel || r.Model != "" {
+				t.Errorf("row %s: PredatesModel = %v, Model = %q; want a row predating the field", r.ID, r.PredatesModel, r.Model)
+			}
+		case "omitted":
+			if r.PredatesModel || r.Model != "" {
+				t.Errorf("omitted row: PredatesModel = %v, Model = %q; want an empty reported model", r.PredatesModel, r.Model)
+			}
+		case "reported":
+			if r.PredatesModel || r.Model != "example-model-1" {
+				t.Errorf("reported row: PredatesModel = %v, Model = %q; want example-model-1", r.PredatesModel, r.Model)
+			}
+		}
+	}
+
+	type bucket struct {
+		model    string
+		predates bool
+	}
+	counts := map[bucket]int{}
+	for _, m := range page.Models {
+		counts[bucket{m.Model, m.PredatesModel}] = m.Count
+	}
+	want := map[bucket]int{
+		{"", true}:                 2,
+		{"", false}:                1,
+		{"example-model-1", false}: 1,
+	}
+	if !maps.Equal(counts, want) {
+		t.Errorf("model tally = %v, want %v: rows predating the field and rows that omitted it are separate buckets", counts, want)
 	}
 }
 
@@ -315,7 +447,7 @@ func TestObservationCarriesNoAdjudicationState(t *testing.T) {
 
 	want := []string{
 		"id", "recorded_at", "class", "observation",
-		"scope_kind", "scope_ref", "subject", "agent",
+		"scope_kind", "scope_ref", "subject", "agent", "model",
 	}
 	slices.Sort(got)
 	slices.Sort(want)
