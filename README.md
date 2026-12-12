@@ -29,7 +29,7 @@ When adjudication arrives it will reference observations, never the reverse.
 | Tool | Purpose |
 | --- | --- |
 | `record_observation` | Append one observation. Returns its id and recorded timestamp. |
-| `review_observations` | Read observations back, filtered and paged, with per-class and per-agent counts over the whole match. |
+| `review_observations` | Read observations back, filtered and paged, with per-class, per-agent, and per-model counts over the whole match. |
 
 ### `record_observation`
 
@@ -40,16 +40,19 @@ When adjudication arrives it will reference observations, never the reverse.
 | `scope_kind` | no | `project` (default) or `user`. |
 | `scope_ref` | no | Which project the observation arose in, as `owner/repo`. Required when `scope_kind` is `project`. Trimmed and lowercased. |
 | `subject` | no | Optional opaque pointer to what the observation is about — a path, URL, or identifier. |
+| `model` | no | The model the calling agent is running as, exactly as its own instructions give the ID. Self-reported and unverified; omitted when the agent does not know it. Trimmed and lowercased. |
 
-The recording client's name is attributed automatically from the identity the MCP connection supplies; there is no field for it. `review_observations` returns it as `agent`.
+Each observation carries two attributions, which differ in who asserts them. The recording client's name is taken automatically from the identity the MCP connection supplies with each request, falling back to the session's where a request carries none; there is no field for it, and the client software asserts it unverified. `model` is asserted by the calling agent itself. The protocol gives a server no way to learn which model is behind a tool call, so the agent is the only source for it, and it is only as reliable as the agent's own instructions. An agent relaying something a subagent observed records its own model, not the subagent's. `review_observations` returns the two as `agent` and `model`.
 
 `scope_kind` defaults to `project` deliberately. The opposite default fails silently: an observation about a project filed as user-level is invisible to a project-scoped review, and the store is append-only, so it cannot be corrected. Defaulting to `project` turns that into a loud error when `scope_ref` is missing — an error you can retry beats a misfile you cannot fix.
 
 ### `review_observations`
 
-All filters are optional and combine with AND: `class`, `scope_kind`, `scope_ref`, `agent`, `since`, `before` + `before_id`, `limit`. `class` and `scope_ref` are trimmed and lowercased before matching, as they are on record. `agent` is matched byte for byte against the stored client name.
+All filters are optional and combine with AND: `class`, `scope_kind`, `scope_ref`, `agent`, `model`, `since`, `before` + `before_id`, `limit`. `class`, `scope_ref`, and `model` are trimmed and lowercased before matching, as they are on record. `agent` is matched byte for byte against the stored client name.
 
 Results come back newest first. `total` reports the size of the whole match and `truncated` says whether the page cut it short — the store never truncates silently. `class_counts` and `agent_counts` span the entire match rather than the returned page, so they stay meaningful when results are capped. Filtering by `agent` and reading `class_counts` shows which classes one client accounts for. Observations recorded with no client name omit `agent` on each row, are counted under `""` in `agent_counts`, and cannot be selected with the filter, since an empty filter value means no filter.
+
+`model_counts` tallies the whole match by model, with two buckets that are never merged: `""` counts observations whose agent reported no model, and `null` counts observations recorded before the store had a model field, which carry no answer either way. Neither can be selected with the `model` filter, and rows in both omit `model`. Because the value is self-reported, expect one model to appear under more than one spelling where harnesses name it differently; the store records what it was given and does not reconcile them.
 
 The tool declares itself read-only (`readOnlyHint`) and closed-world (`openWorldHint: false`, since it reads only the local store), so a client that gates writes, such as Claude Code's plan mode, can tell it apart from a write. `record_observation` is a write and carries no such annotation.
 
