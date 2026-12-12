@@ -256,7 +256,8 @@ func TestRecordAttributesTheClientOverTheHandshake(t *testing.T) {
 // fallback stops. Under 2026-07-28 each request describes itself and its
 // clientInfo is optional, while the SDK still builds session state from an
 // earlier request, so falling back to it would store another request's name on
-// an observation whose own request carried none.
+// an observation whose own request carried none — whether that request declares
+// the newer protocol or carries no _meta at all.
 func TestRecordLeavesAgentEmptyWhenARequestNamesNoClient(t *testing.T) {
 	st := newTestStore(t)
 	srv := New(st, nil)
@@ -278,13 +279,19 @@ func TestRecordLeavesAgentEmptyWhenARequestNamesNoClient(t *testing.T) {
 	unnamed := validRecord()
 	unnamed["class"] = "unnamed"
 	c.record("unnamed", unnamed, requestMeta(""))
+	// A request with no _meta at all reads to the SDK as an older-protocol
+	// request, and it passes the initialization gate because the named request
+	// filled in the session; no initialize handshake ever named a client.
+	bare := validRecord()
+	bare["class"] = "bare"
+	c.record("bare", bare, nil)
 
 	got := review(t, connect(t, srv), nil)
 	agents := make(map[string]string)
 	for _, o := range got.Observations {
 		agents[o.Class] = o.Agent
 	}
-	want := map[string]string{"named": "named-client", "unnamed": ""}
+	want := map[string]string{"named": "named-client", "unnamed": "", "bare": ""}
 	if !maps.Equal(agents, want) {
 		t.Errorf("agent by class = %v, want %v", agents, want)
 	}
