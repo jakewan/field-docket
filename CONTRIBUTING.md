@@ -18,7 +18,7 @@ field-docket is a single-purpose MCP server: it records classed observations to 
 Two constraints shape what fits here, and both are worth reading before proposing a change:
 
 - **Recording is separated from adjudication.** A proposal that lets stored state gate, suppress, or filter a write is out of scope by construction — not a trade-off to weigh. Recording what was *decided* about a body of observations is in scope, but as a separate entity that references observations, never as a column on one.
-- **The server does not interpret a class.** Classes, scopes, and subjects are caller-defined strings. A proposal that adds a fixed taxonomy, a closed vocabulary, or logic keyed on a particular class value belongs in the calling agent instead.
+- **The server does not interpret a class.** Classes, scopes, subjects, and models are caller-defined strings. A proposal that adds a fixed taxonomy, a closed vocabulary, or logic keyed on a particular class value belongs in the calling agent instead.
 
 Contributions should stay within this focused scope. If you're unsure whether something fits, open an issue describing the problem first.
 
