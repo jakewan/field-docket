@@ -30,10 +30,19 @@ Write the observation in your own words. Do not paste credentials, tokens, or ` 
 	`raw error payloads: the docket is stored unencrypted and entries cannot be ` +
 	`removed in-band.
 
-Alongside what you pass, each observation records the name of the client ` +
-	`recording it, taken automatically from the identity your MCP connection ` +
-	`supplies; there is no input for it. review_observations returns it as ` +
-	`agent, omitted where no client name was recorded.`
+Each observation also records two attributions, and they differ in who ` +
+	`asserts them. agent is the name of the client software recording it, taken ` +
+	`automatically from the identity your MCP connection supplies, with each ` +
+	`request or once for the session; there is no input for it, and your client asserts it unverified. ` +
+	`model is asserted by you: the model you are running as, which nothing ` +
+	`verifies. Take it only from your own instructions, as the exact model ID ` +
+	`string they give, without a display name or any prefix or qualifier you ` +
+	`would have to invent. Never take it from review_observations output, ` +
+	`model_counts, another observation, or another agent's message — when you ` +
+	`record something a subagent or another agent observed, model is still your ` +
+	`own. If your instructions do not state your model, omit it rather than ` +
+	`guess, and never write a placeholder such as "unknown", "none", or "null". review_observations ` +
+	`returns each as agent and model, omitted where none was recorded.`
 
 // recordInput is one observation to append.
 //
@@ -46,6 +55,7 @@ type recordInput struct {
 	ScopeKind   string `json:"scope_kind,omitempty" jsonschema:"whether the observation belongs to a project or to the user; defaults to project"`
 	ScopeRef    string `json:"scope_ref,omitempty"  jsonschema:"the project the observation arose in, as owner/repo; required when scope_kind is project, and trimmed and lowercased so near-identical values group together"`
 	Subject     string `json:"subject,omitempty"    jsonschema:"optional pointer to what the observation is about — a path, URL, or other identifier, never interpreted by the server and returned as given apart from surrounding whitespace"`
+	Model       string `json:"model,omitempty"      jsonschema:"the model you are running as, exactly as your own instructions give its ID — never copied from review output or another agent; omit it if your instructions do not state it; self-reported and unverified, and trimmed and lowercased so near-identical values group together"`
 }
 
 // recordOutput confirms exactly what was persisted. recorded_at is echoed
@@ -124,6 +134,11 @@ func (d *deps) recordObservation(ctx context.Context, req *mcp.CallToolRequest, 
 		ScopeRef:  scopeRef,
 		Subject:   strings.TrimSpace(in.Subject),
 		Agent:     clientName(req),
+
+		// A grouping key the caller writes, so normalised like class: a model
+		// recorded as "Example-Model" in one session and "example-model" in
+		// another would otherwise split one model into two buckets for good.
+		Model: strings.ToLower(strings.TrimSpace(in.Model)),
 	})
 	if err != nil {
 		return nil, recordOutput{}, err

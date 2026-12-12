@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jakewan/field-docket/internal/store"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -90,6 +91,118 @@ func connectAs(t *testing.T, srv *mcp.Server, clientName string) *mcp.ClientSess
 	return clientSession
 }
 
+// recordOverHandshake records one observation as a client on a protocol older
+// than 2026-07-28 does: an initialize handshake carrying the client's name, then
+// a tools/call with no per-request metadata. It fails the test unless the
+// record is accepted.
+//
+// The SDK client cannot stand in here. It always tries server/discover first,
+// and against a server that declines 2026-07-28 its fallback to initialize is
+// refused as a duplicate, because the server records the session's identity
+// while answering discover (go-sdk v1.7.0, mcp/server.go discover). A real
+// older client never sends discover, so the messages are written by hand.
+func recordOverHandshake(t *testing.T, srv *mcp.Server, clientName string, args map[string]any) {
+	t.Helper()
+	c := newRawClient(t, srv)
+	c.send("init", "initialize", map[string]any{
+		"protocolVersion": "2025-11-25",
+		"capabilities":    map[string]any{},
+		"clientInfo":      map[string]any{"name": clientName, "version": "0"},
+	})
+	c.receive("initialize")
+	c.send(nil, "notifications/initialized", map[string]any{})
+	c.record("call", args, nil)
+}
+
+// rawClient drives a server session with hand-written JSON-RPC over the
+// in-memory transport, for request sequences the SDK client never sends.
+type rawClient struct {
+	t    *testing.T
+	ctx  context.Context
+	conn mcp.Connection
+}
+
+func newRawClient(t *testing.T, srv *mcp.Server) *rawClient {
+	t.Helper()
+	ctx := context.Background()
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+
+	serverSession, err := srv.Connect(ctx, serverTransport, nil)
+	if err != nil {
+		t.Fatalf("server connect: %v", err)
+	}
+	t.Cleanup(func() {
+		if cerr := serverSession.Close(); cerr != nil {
+			t.Errorf("server session close: %v", cerr)
+		}
+	})
+	conn, err := clientTransport.Connect(ctx)
+	if err != nil {
+		t.Fatalf("client transport connect: %v", err)
+	}
+	t.Cleanup(func() {
+		if cerr := conn.Close(); cerr != nil {
+			t.Errorf("client connection close: %v", cerr)
+		}
+	})
+	return &rawClient{t: t, ctx: ctx, conn: conn}
+}
+
+// send writes one request, or a notification where id is nil.
+func (c *rawClient) send(id any, method string, params any) {
+	c.t.Helper()
+	raw, err := json.Marshal(params)
+	if err != nil {
+		c.t.Fatalf("marshal %s params: %v", method, err)
+	}
+	msg := &jsonrpc.Request{Method: method, Params: raw}
+	if id != nil {
+		if msg.ID, err = jsonrpc.MakeID(id); err != nil {
+			c.t.Fatalf("make id: %v", err)
+		}
+	}
+	if werr := c.conn.Write(c.ctx, msg); werr != nil {
+		c.t.Fatalf("write %s: %v", method, werr)
+	}
+}
+
+// receive reads the next message, which must be a successful response.
+func (c *rawClient) receive(method string) json.RawMessage {
+	c.t.Helper()
+	msg, err := c.conn.Read(c.ctx)
+	if err != nil {
+		c.t.Fatalf("read %s response: %v", method, err)
+	}
+	resp, ok := msg.(*jsonrpc.Response)
+	if !ok {
+		c.t.Fatalf("%s: got %T, want a response", method, msg)
+	}
+	if resp.Error != nil {
+		c.t.Fatalf("%s failed: %v", method, resp.Error)
+	}
+	return resp.Result
+}
+
+// record calls record_observation with the given _meta, nil for none, and
+// fails the test if the tool refuses it.
+func (c *rawClient) record(id string, args, meta map[string]any) {
+	c.t.Helper()
+	params := map[string]any{"name": "record_observation", "arguments": args}
+	if meta != nil {
+		params["_meta"] = meta
+	}
+	c.send(id, "tools/call", params)
+	var res struct {
+		IsError bool `json:"isError"`
+	}
+	if err := json.Unmarshal(c.receive("tools/call"), &res); err != nil {
+		c.t.Fatalf("decode tools/call result: %v", err)
+	}
+	if res.IsError {
+		c.t.Fatalf("record %q was refused", id)
+	}
+}
+
 // newTestSession is the common setup: a temp-dir store behind a connected
 // client session.
 func newTestSession(t *testing.T) *mcp.ClientSession {
@@ -152,6 +265,7 @@ type reviewResult struct {
 		ScopeRef    string `json:"scope_ref"`
 		Subject     string `json:"subject"`
 		Agent       string `json:"agent"`
+		Model       string `json:"model"`
 
 		// Decoded from the wire rather than mirrored from observationView, so a
 		// truncation flag dropped from the emitted JSON surfaces as a failing
@@ -166,6 +280,13 @@ type reviewResult struct {
 		Agent string `json:"agent"`
 		Count int    `json:"count"`
 	} `json:"agent_counts"`
+	// Model is a pointer because the bucket for observations written before the
+	// field existed is labelled null, distinct from "" for a caller that
+	// omitted it.
+	ModelCounts []struct {
+		Model *string `json:"model"`
+		Count int     `json:"count"`
+	} `json:"model_counts"`
 	Total     int  `json:"total"`
 	Truncated bool `json:"truncated"`
 }
