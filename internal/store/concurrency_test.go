@@ -309,11 +309,20 @@ func TestReviewCountsAgreeWithPageUnderConcurrentWrites(t *testing.T) {
 		}
 	}()
 
+	// halt stops the writer before a reader failure ends the test, reporting
+	// the writer's own error too so a failing append is not masked by the
+	// assertion it caused.
+	halt := func() {
+		close(stop)
+		if werr := <-done; werr != nil {
+			t.Errorf("concurrent append: %v", werr)
+		}
+	}
+
 	for range 40 {
 		page, err := st.List(ctx, Filter{Limit: 10})
 		if err != nil {
-			close(stop)
-			<-done
+			halt()
 			t.Fatalf("list under concurrent writes: %v", err)
 		}
 		recs, total := page.Records, page.Total
@@ -326,20 +335,17 @@ func TestReviewCountsAgreeWithPageUnderConcurrentWrites(t *testing.T) {
 			agentTallied += a.Count
 		}
 		if classTallied != total {
-			close(stop)
-			<-done
+			halt()
 			t.Fatalf("class counts sum to %d but total is %d: "+
 				"the tally and the count came from different snapshots", classTallied, total)
 		}
 		if agentTallied != total {
-			close(stop)
-			<-done
+			halt()
 			t.Fatalf("agent counts sum to %d but total is %d: "+
 				"the tally and the count came from different snapshots", agentTallied, total)
 		}
 		if len(recs) > total {
-			close(stop)
-			<-done
+			halt()
 			t.Fatalf("page holds %d rows but total is %d: "+
 				"the page came from a later snapshot than the count", len(recs), total)
 		}
