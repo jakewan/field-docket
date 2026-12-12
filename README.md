@@ -29,7 +29,7 @@ When adjudication arrives it will reference observations, never the reverse.
 | Tool | Purpose |
 | --- | --- |
 | `record_observation` | Append one observation. Returns its id and recorded timestamp. |
-| `review_observations` | Read observations back, filtered and paged, with per-class counts over the whole match. |
+| `review_observations` | Read observations back, filtered and paged, with per-class and per-agent counts over the whole match. |
 
 ### `record_observation`
 
@@ -38,18 +38,18 @@ When adjudication arrives it will reference observations, never the reverse.
 | `observation` | yes | The observation, in one sentence. |
 | `class` | yes | Caller-defined category. Trimmed and lowercased; never rejected for its value. |
 | `scope_kind` | no | `project` (default) or `user`. |
-| `scope_ref` | no | Which project the observation arose in, as `owner/repo`. Required when `scope_kind` is `project`. |
+| `scope_ref` | no | Which project the observation arose in, as `owner/repo`. Required when `scope_kind` is `project`. Trimmed and lowercased. |
 | `subject` | no | Optional opaque pointer to what the observation is about — a path, URL, or identifier. |
 
-The recording client is attributed automatically from the MCP handshake; there is no field for it.
+The recording client's name is attributed automatically from the identity the MCP connection supplies; there is no field for it. `review_observations` returns it as `agent`.
 
 `scope_kind` defaults to `project` deliberately. The opposite default fails silently: an observation about a project filed as user-level is invisible to a project-scoped review, and the store is append-only, so it cannot be corrected. Defaulting to `project` turns that into a loud error when `scope_ref` is missing — an error you can retry beats a misfile you cannot fix.
 
 ### `review_observations`
 
-All filters are optional and combine with AND: `class`, `scope_kind`, `scope_ref`, `since`, `before` + `before_id`, `limit`.
+All filters are optional and combine with AND: `class`, `scope_kind`, `scope_ref`, `agent`, `since`, `before` + `before_id`, `limit`. `class` and `scope_ref` are trimmed and lowercased before matching, as they are on record. `agent` is matched byte for byte against the stored client name.
 
-Results come back newest first. `total` reports the size of the whole match and `truncated` says whether the page cut it short — the store never truncates silently. `class_counts` spans the entire match rather than the returned page, so it stays meaningful when results are capped.
+Results come back newest first. `total` reports the size of the whole match and `truncated` says whether the page cut it short — the store never truncates silently. `class_counts` and `agent_counts` span the entire match rather than the returned page, so they stay meaningful when results are capped. Filtering by `agent` and reading `class_counts` shows which classes one client accounts for. Observations recorded with no client name omit `agent` on each row, are counted under `""` in `agent_counts`, and cannot be selected with the filter, since an empty filter value means no filter.
 
 The tool declares itself read-only (`readOnlyHint`) and closed-world (`openWorldHint: false`, since it reads only the local store), so a client that gates writes, such as Claude Code's plan mode, can tell it apart from a write. `record_observation` is a write and carries no such annotation.
 

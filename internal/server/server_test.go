@@ -56,6 +56,14 @@ func newTestStore(t *testing.T) *store.Store {
 // spec needs a live client/server pair and the wiring is identical across them.
 func connect(t *testing.T, srv *mcp.Server) *mcp.ClientSession {
 	t.Helper()
+	return connectAs(t, srv, "test-client")
+}
+
+// connectAs is connect under a chosen client name. Attribution is derived from
+// the connecting client rather than passed as input, so a spec needing two
+// agents in one store connects two clients to one server.
+func connectAs(t *testing.T, srv *mcp.Server, clientName string) *mcp.ClientSession {
+	t.Helper()
 	ctx := context.Background()
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 
@@ -69,7 +77,7 @@ func connect(t *testing.T, srv *mcp.Server) *mcp.ClientSession {
 		}
 	})
 
-	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "0"}, nil)
+	client := mcp.NewClient(&mcp.Implementation{Name: clientName, Version: "0"}, nil)
 	clientSession, err := client.Connect(ctx, clientTransport, nil)
 	if err != nil {
 		t.Fatalf("client connect: %v", err)
@@ -154,6 +162,10 @@ type reviewResult struct {
 		Class string `json:"class"`
 		Count int    `json:"count"`
 	} `json:"class_counts"`
+	AgentCounts []struct {
+		Agent string `json:"agent"`
+		Count int    `json:"count"`
+	} `json:"agent_counts"`
 	Total     int  `json:"total"`
 	Truncated bool `json:"truncated"`
 }

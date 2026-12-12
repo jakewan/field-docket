@@ -185,10 +185,11 @@ func TestOpenIsIdempotentOnAnExistingStore(t *testing.T) {
 	}
 
 	second := openAt(t, path)
-	_, total, _, err := second.List(context.Background(), Filter{})
+	page, err := second.List(context.Background(), Filter{})
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
+	total := page.Total
 	if total != 1 {
 		t.Errorf("total = %d, want 1: reopening must not recreate or clear the schema", total)
 	}

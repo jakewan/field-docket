@@ -4,9 +4,11 @@
 // The split of responsibility is deliberate — this server is pure mechanism. It
 // records observations and reads them back. It does not interpret a class, a
 // scope, or a subject; those are caller-defined strings, stored and returned
-// without interpretation. (Surrounding whitespace and — for the grouping keys,
-// class and scope_ref — case are normalised on write, which is not
-// interpretation: no value is ever rejected for its content.) Deciding what a
+// without interpretation. (Surrounding whitespace and — for the caller-written
+// grouping keys, class and scope_ref — case are normalised on write, which is
+// not interpretation: no value is ever rejected for its content. agent is also
+// grouped, but it is the client's own name rather than something the caller
+// writes, so it is stored as supplied and matched exactly.) Deciding what a
 // body of observations means is the calling agent's job, and will become a
 // separate tool operating on a separate entity.
 //
