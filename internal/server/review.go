@@ -38,7 +38,7 @@ Each observation's model is the model its recording agent reported it was ` +
 	`entire match by model. Its "" bucket counts observations whose agent ` +
 	`reported no model; its null bucket counts observations recorded before the ` +
 	`store had a model field, which carry no answer either way. Neither bucket ` +
-	`can be selected with the model filter, and entries in both omit model.
+	`can be selected with the model filter, and observations in either omit model.
 
 To page backward, pass the last returned observation's recorded_at as before ` +
 	`AND its id as before_id. Both are needed: timestamps are not unique when ` +
