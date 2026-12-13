@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -278,6 +279,308 @@ func TestReviewClassCountsSpanTheWholeMatch(t *testing.T) {
 	}
 }
 
+// twoAgentSession records from two differently named clients into one store and
+// returns a session for reading it back: client-a records two observations of
+// class alpha, client-b one of alpha and two of beta.
+func twoAgentSession(t *testing.T) *mcp.ClientSession {
+	t.Helper()
+	srv := New(newTestStore(t), nil)
+	a := connectAs(t, srv, "client-a")
+	b := connectAs(t, srv, "client-b")
+	seed(t, a, 2, "alpha")
+	seed(t, b, 1, "alpha")
+	seed(t, b, 2, "beta")
+	return a
+}
+
+func TestReviewFiltersByAgent(t *testing.T) {
+	cs := twoAgentSession(t)
+
+	got := review(t, cs, map[string]any{"agent": "client-b"})
+	if got.Total != 3 {
+		t.Errorf("total = %d, want 3", got.Total)
+	}
+	for _, obs := range got.Observations {
+		if obs.Agent != "client-b" {
+			t.Errorf("agent %q leaked through the filter", obs.Agent)
+		}
+	}
+}
+
+// TestReviewAgentFilterMatchesByteForByte pins that the filter applies no case
+// folding or trimming: it selects exactly the buckets agent_counts reports,
+// which are grouped on the stored value as the client supplied it.
+func TestReviewAgentFilterMatchesByteForByte(t *testing.T) {
+	cs := twoAgentSession(t)
+
+	for _, agent := range []string{"Client-B", " client-b", "client-b "} {
+		t.Run(agent, func(t *testing.T) {
+			if got := review(t, cs, map[string]any{"agent": agent}); got.Total != 0 {
+				t.Errorf("agent %q matched %d observations, want 0", agent, got.Total)
+			}
+		})
+	}
+}
+
+func TestReviewAgentCountsSpanTheWholeMatch(t *testing.T) {
+	cs := twoAgentSession(t)
+
+	// A page far smaller than the match: the tally must still describe all five.
+	got := review(t, cs, map[string]any{"limit": 1})
+
+	counts := map[string]int{}
+	for _, ac := range got.AgentCounts {
+		counts[ac.Agent] = ac.Count
+	}
+	if counts["client-a"] != 2 {
+		t.Errorf("client-a count = %d, want 2", counts["client-a"])
+	}
+	if counts["client-b"] != 3 {
+		t.Errorf("client-b count = %d, want 3", counts["client-b"])
+	}
+}
+
+// TestReviewAgentComposesWithClassCounts is the question the filter exists to
+// answer in one call: which classes one client accounts for.
+func TestReviewAgentComposesWithClassCounts(t *testing.T) {
+	cs := twoAgentSession(t)
+
+	got := review(t, cs, map[string]any{"agent": "client-b"})
+
+	counts := map[string]int{}
+	for _, cc := range got.ClassCounts {
+		counts[cc.Class] = cc.Count
+	}
+	if counts["alpha"] != 1 || counts["beta"] != 2 || len(counts) != 2 {
+		t.Errorf("class_counts for client-b = %v, want alpha:1 beta:2", counts)
+	}
+	if len(got.AgentCounts) != 1 || got.AgentCounts[0].Agent != "client-b" {
+		t.Errorf("agent_counts under an agent filter = %+v, want only client-b", got.AgentCounts)
+	}
+}
+
+// TestReviewAgentCountsFollowOtherFilters pins that agent_counts tallies the
+// filtered match, not the store: under a class filter it describes only that
+// class's observations.
+func TestReviewAgentCountsFollowOtherFilters(t *testing.T) {
+	cs := twoAgentSession(t)
+
+	got := review(t, cs, map[string]any{"class": "beta"})
+	if len(got.AgentCounts) != 1 || got.AgentCounts[0].Agent != "client-b" || got.AgentCounts[0].Count != 2 {
+		t.Errorf("agent_counts under class beta = %+v, want only client-b:2", got.AgentCounts)
+	}
+}
+
+// TestReviewReportsUnnamedObservations drives an observation recorded with no
+// client name through the tool. The SDK always sends a name, so the row is
+// seeded through the store directly; what is asserted is the tool's view of
+// it: the row omits agent, the tally carries it under "", and an empty agent
+// filter narrows nothing.
+func TestReviewReportsUnnamedObservations(t *testing.T) {
+	st := newTestStore(t)
+	cs := connect(t, New(st, nil))
+
+	seed(t, cs, 1, "named")
+	if _, err := st.Append(context.Background(), store.Observation{
+		Class: "unnamed", Text: "Seeded without a client name.",
+		ScopeKind: "project", ScopeRef: "owner/repo",
+	}); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+
+	res := callTool(t, cs, "review_observations", map[string]any{"agent": ""})
+	var got reviewResult
+	decodeStructured(t, res, &got)
+	if got.Total != 2 {
+		t.Errorf("total under an empty agent filter = %d, want 2: an empty filter must narrow nothing", got.Total)
+	}
+
+	counts := map[string]int{}
+	for _, ac := range got.AgentCounts {
+		counts[ac.Agent] = ac.Count
+	}
+	if counts[""] != 1 || counts["test-client"] != 1 {
+		t.Errorf("agent_counts = %v, want test-client:1 and \"\":1", counts)
+	}
+
+	// Asserted on the wire: a decoded struct reads a missing key and an empty
+	// one alike.
+	raw, err := json.Marshal(res.StructuredContent)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var wire struct {
+		Observations []map[string]json.RawMessage `json:"observations"`
+	}
+	if uerr := json.Unmarshal(raw, &wire); uerr != nil {
+		t.Fatalf("decode: %v", uerr)
+	}
+	for _, obs := range wire.Observations {
+		if string(obs["class"]) != `"unnamed"` {
+			continue
+		}
+		if a, ok := obs["agent"]; ok {
+			t.Errorf("unnamed observation carries agent %s, want the key omitted", a)
+		}
+	}
+}
+
+// TestUnnamedAgentBucketKeepsItsLabelOnTheWire pins the "" bucket's key. A
+// client that supplies no name cannot be driven through the SDK, which always
+// sends one, so the wire shape is asserted on the output type directly: with
+// the key omitted, a decoder would see a count with no agent at all.
+func TestUnnamedAgentBucketKeepsItsLabelOnTheWire(t *testing.T) {
+	raw, err := json.Marshal(agentCount{Agent: "", Count: 1})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var wire map[string]json.RawMessage
+	if uerr := json.Unmarshal(raw, &wire); uerr != nil {
+		t.Fatalf("decode: %v", uerr)
+	}
+	if got, ok := wire["agent"]; !ok || string(got) != `""` {
+		t.Errorf("agent key = %s (present %v), want \"\"", got, ok)
+	}
+}
+
+// modelSession seeds three observations reporting two models and one reporting
+// none: example-model-1 twice, example-model-2 once, and one omitted.
+func modelSession(t *testing.T) *mcp.ClientSession {
+	t.Helper()
+	cs := newTestSession(t)
+	for _, model := range []string{"example-model-1", "example-model-2", "Example-Model-1", ""} {
+		args := validRecord()
+		if model != "" {
+			args["model"] = model
+		}
+		if res := callTool(t, cs, "record_observation", args); res.IsError {
+			t.Fatalf("seeding model %q: %s", model, errorText(t, res))
+		}
+	}
+	return cs
+}
+
+// TestReviewFiltersByModel pins that the filter is normalised as model is on
+// record, so it selects exactly the buckets model_counts reports.
+func TestReviewFiltersByModel(t *testing.T) {
+	cs := modelSession(t)
+
+	got := review(t, cs, map[string]any{"model": "  EXAMPLE-model-1 "})
+	if got.Total != 2 {
+		t.Errorf("total = %d, want 2", got.Total)
+	}
+	for _, obs := range got.Observations {
+		if obs.Model != "example-model-1" {
+			t.Errorf("model %q leaked through the filter", obs.Model)
+		}
+	}
+}
+
+func TestReviewModelCountsSpanTheWholeMatch(t *testing.T) {
+	cs := modelSession(t)
+
+	// A page far smaller than the match: the tally must still describe all four.
+	res := callTool(t, cs, "review_observations", map[string]any{"limit": 1})
+	var got reviewResult
+	decodeStructured(t, res, &got)
+
+	counts := map[string]int{}
+	for _, mc := range got.ModelCounts {
+		if mc.Model == nil {
+			t.Errorf("null model bucket with count %d, want none: every row was recorded with the field", mc.Count)
+			continue
+		}
+		counts[*mc.Model] = mc.Count
+	}
+	if counts["example-model-1"] != 2 || counts["example-model-2"] != 1 || counts[""] != 1 || len(counts) != 3 {
+		t.Errorf("model_counts = %v, want example-model-1:2 example-model-2:1 \"\":1", counts)
+	}
+
+	// The omitted bucket keeps its "" label on the wire rather than losing the
+	// key, which a decoder would read as the null bucket.
+	raw, err := json.Marshal(res.StructuredContent)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var wire struct {
+		ModelCounts []map[string]json.RawMessage `json:"model_counts"`
+	}
+	if uerr := json.Unmarshal(raw, &wire); uerr != nil {
+		t.Fatalf("decode: %v", uerr)
+	}
+	for _, mc := range wire.ModelCounts {
+		if _, ok := mc["model"]; !ok {
+			t.Errorf("model_counts entry %v has no model key", mc)
+		}
+	}
+}
+
+// TestReviewReportsRowsThatPredateTheModelField drives a row with no model
+// column value through the tool. Such a row is written by a binary from before
+// the field existed, still running after the store was upgraded; it is seeded
+// here the same way, with an INSERT naming only that binary's columns.
+func TestReviewReportsRowsThatPredateTheModelField(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "field-docket.db")
+	st, err := store.Open(context.Background(), path, store.WithClock(advancingClock(time.Second)))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() {
+		if cerr := st.Close(); cerr != nil {
+			t.Errorf("store close: %v", cerr)
+		}
+	})
+	cs := connect(t, New(st, nil))
+	seed(t, cs, 1, "current")
+
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("open raw handle: %v", err)
+	}
+	if _, eerr := db.ExecContext(context.Background(), `INSERT INTO observation
+		(id, recorded_at, class, observation, scope_kind, scope_ref, subject, agent)
+		VALUES ('older-binary', '2026-01-01T00:00:00.000Z', 'legacy', 'Written by an older binary.', 'user', '', '', 'old-client')`,
+	); eerr != nil {
+		t.Fatalf("insert as an older binary: %v", eerr)
+	}
+	if cerr := db.Close(); cerr != nil {
+		t.Fatalf("close raw handle: %v", cerr)
+	}
+
+	res := callTool(t, cs, "review_observations", nil)
+	raw, err := json.Marshal(res.StructuredContent)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	// Asserted on the wire: a decoded *string reads a null and a missing key
+	// alike, and the two buckets differ by exactly that.
+	var wire struct {
+		Observations []map[string]json.RawMessage `json:"observations"`
+		ModelCounts  []map[string]json.RawMessage `json:"model_counts"`
+	}
+	if uerr := json.Unmarshal(raw, &wire); uerr != nil {
+		t.Fatalf("decode: %v", uerr)
+	}
+
+	buckets := map[string]string{}
+	for _, mc := range wire.ModelCounts {
+		m, ok := mc["model"]
+		if !ok {
+			t.Errorf("model_counts entry %v has no model key", mc)
+			continue
+		}
+		buckets[string(m)] = string(mc["count"])
+	}
+	if buckets["null"] != "1" || buckets[`""`] != "1" || len(buckets) != 2 {
+		t.Errorf("model_counts = %v, want null:1 (the older binary's row) and \"\":1 (the seeded row, which reported none)", buckets)
+	}
+	for _, obs := range wire.Observations {
+		if m, ok := obs["model"]; ok {
+			t.Errorf("observation %s carries model %s, want the key omitted", obs["id"], m)
+		}
+	}
+}
+
 func TestReviewRejectsNonPositiveLimit(t *testing.T) {
 	cs := newTestSession(t)
 
@@ -334,15 +637,23 @@ func TestReviewOnEmptyStoreSerializesAsArrays(t *testing.T) {
 	var wire struct {
 		Observations *[]json.RawMessage `json:"observations"`
 		ClassCounts  *[]json.RawMessage `json:"class_counts"`
+		AgentCounts  *[]json.RawMessage `json:"agent_counts"`
+		ModelCounts  *[]json.RawMessage `json:"model_counts"`
 	}
 	if uerr := json.Unmarshal(raw, &wire); uerr != nil {
 		t.Fatalf("decode: %v", uerr)
+	}
+	if wire.ModelCounts == nil {
+		t.Error("model_counts serialised as null, want []")
 	}
 	if wire.Observations == nil {
 		t.Error("observations serialised as null, want []")
 	}
 	if wire.ClassCounts == nil {
 		t.Error("class_counts serialised as null, want []")
+	}
+	if wire.AgentCounts == nil {
+		t.Error("agent_counts serialised as null, want []")
 	}
 }
 

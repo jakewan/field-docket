@@ -120,10 +120,11 @@ func TestConcurrentRecordersLoseNoObservations(t *testing.T) {
 		t.Errorf("minted %d distinct ids, want %d", len(seen), writers*perWriter)
 	}
 
-	_, total, _, err := st.List(ctx, Filter{Limit: 1})
+	page, err := st.List(ctx, Filter{Limit: 1})
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
+	total := page.Total
 	if total != writers*perWriter {
 		t.Errorf("stored %d observations, want %d", total, writers*perWriter)
 	}
@@ -175,10 +176,11 @@ func TestSeparateProcessesRecordConcurrentlyWithoutLoss(t *testing.T) {
 	}
 
 	st := openAt(t, path)
-	recs, total, classes, err := st.List(ctx, Filter{Limit: children * perChild})
+	page, err := st.List(ctx, Filter{Limit: children * perChild})
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
+	recs, total, classes := page.Records, page.Total, page.Classes
 
 	if total != children*perChild {
 		t.Errorf("stored %d observations, want %d: writes were lost across processes",
@@ -268,18 +270,18 @@ func TestConcurrentReviewDoesNotBlockRecord(t *testing.T) {
 }
 
 // TestReviewCountsAgreeWithPageUnderConcurrentWrites pins the one read
-// transaction List runs all three of its queries inside.
+// transaction List runs all of its queries inside.
 //
-// The page, the total, and the class tally are three separate queries. On three
-// pooled connections they would take three WAL snapshots, so an append landing
-// between them yields a total that disagrees with the tally — a grooming pass
+// The page, the total, and each tally are separate queries. Outside one
+// transaction each would read its own WAL snapshot, so an append landing
+// between them yields a total that disagrees with a tally — a grooming pass
 // would then reason about a state the store never actually had. That is
 // invisible to every single-writer test, which is why this one records
 // throughout.
 //
 // The assertions are relational rather than absolute: how many appends land
 // during the read is genuinely nondeterministic, so pinning a count would be a
-// flake. What must hold is that the three results describe one instant.
+// flake. What must hold is that every result describes one instant.
 func TestReviewCountsAgreeWithPageUnderConcurrentWrites(t *testing.T) {
 	st := newStore(t)
 	ctx := context.Background()
@@ -307,27 +309,50 @@ func TestReviewCountsAgreeWithPageUnderConcurrentWrites(t *testing.T) {
 		}
 	}()
 
+	// halt stops the writer and reports its own error too, so a failing append
+	// is still surfaced when a reader failure ends the test first.
+	halt := func() {
+		close(stop)
+		if werr := <-done; werr != nil {
+			t.Errorf("concurrent append: %v", werr)
+		}
+	}
+
 	for range 40 {
-		recs, total, classes, err := st.List(ctx, Filter{Limit: 10})
+		page, err := st.List(ctx, Filter{Limit: 10})
 		if err != nil {
-			close(stop)
-			<-done
+			halt()
 			t.Fatalf("list under concurrent writes: %v", err)
 		}
+		recs, total := page.Records, page.Total
 
-		var tallied int
-		for _, c := range classes {
-			tallied += c.Count
+		var classTallied, agentTallied, modelTallied int
+		for _, c := range page.Classes {
+			classTallied += c.Count
 		}
-		if tallied != total {
-			close(stop)
-			<-done
+		for _, a := range page.Agents {
+			agentTallied += a.Count
+		}
+		for _, m := range page.Models {
+			modelTallied += m.Count
+		}
+		if classTallied != total {
+			halt()
 			t.Fatalf("class counts sum to %d but total is %d: "+
-				"the tally and the count came from different snapshots", tallied, total)
+				"the tally and the count came from different snapshots", classTallied, total)
+		}
+		if agentTallied != total {
+			halt()
+			t.Fatalf("agent counts sum to %d but total is %d: "+
+				"the tally and the count came from different snapshots", agentTallied, total)
+		}
+		if modelTallied != total {
+			halt()
+			t.Fatalf("model counts sum to %d but total is %d: "+
+				"the tally and the count came from different snapshots", modelTallied, total)
 		}
 		if len(recs) > total {
-			close(stop)
-			<-done
+			halt()
 			t.Fatalf("page holds %d rows but total is %d: "+
 				"the page came from a later snapshot than the count", len(recs), total)
 		}
@@ -336,6 +361,96 @@ func TestReviewCountsAgreeWithPageUnderConcurrentWrites(t *testing.T) {
 	close(stop)
 	if err := <-done; err != nil {
 		t.Fatalf("concurrent append: %v", err)
+	}
+}
+
+// TestSeparateProcessesUpgradeAVersion1StoreTogether covers the upgrade every
+// existing store goes through: several sessions starting at once, each running
+// a binary that wants to migrate the same version-1 store.
+//
+// Each child reads the old user_version and tries to add the column. The
+// migration's BEGIN IMMEDIATE is what serialises them across processes; were it
+// to fail, the losers would hit a duplicate column and refuse to open. Every
+// child also records once, so a store left unusable by the race shows up here.
+func TestSeparateProcessesUpgradeAVersion1StoreTogether(t *testing.T) {
+	if testing.Short() {
+		t.Skip("spawns child processes")
+	}
+
+	path := filepath.Join(t.TempDir(), "field-docket.db")
+	const existing = 5
+	versionOneStoreAt(t, path, existing)
+	ctx := context.Background()
+
+	const children = 4
+	var wg sync.WaitGroup
+	failures := make(chan error, children)
+	for c := range children {
+		wg.Go(func() {
+			cmd := exec.CommandContext(ctx, os.Args[0])
+			cmd.Env = append(childEnv(),
+				envWriterDB+"="+path,
+				envWriterTag+"="+fmt.Sprintf("upgrader-%d", c),
+				envWriterCount+"=1",
+			)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				failures <- fmt.Errorf("child %d: %w: %s", c, err, out)
+			}
+		})
+	}
+	// Reap every child before asserting, and before t.TempDir()'s cleanup.
+	wg.Wait()
+	close(failures)
+	for err := range failures {
+		t.Fatalf("%v", err)
+	}
+
+	st := openAt(t, path)
+	var version int
+	if err := st.readDB.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatalf("read user_version: %v", err)
+	}
+	if version != schemaVersion {
+		t.Errorf("user_version = %d, want %d", version, schemaVersion)
+	}
+
+	var modelColumns int
+	if err := st.readDB.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM pragma_table_info('observation') WHERE name = 'model'`,
+	).Scan(&modelColumns); err != nil {
+		t.Fatalf("count model columns: %v", err)
+	}
+	if modelColumns != 1 {
+		t.Errorf("found %d model columns, want 1", modelColumns)
+	}
+
+	page, err := st.List(ctx, Filter{Limit: existing + children})
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if page.Total != existing+children {
+		t.Errorf("total = %d, want %d: the upgrade lost rows or a child's write", page.Total, existing+children)
+	}
+
+	// Every pre-existing row survives as it was written, still reading as
+	// predating the field, and every child's write lands as a recorded empty
+	// model. A migration that rewrote existing rows would keep the total and
+	// fail here.
+	var predating, upgraders int
+	for _, r := range page.Records {
+		switch {
+		case r.Class == "legacy" && r.PredatesModel && r.Text == "Written by a version-1 binary.":
+			predating++
+		case strings.HasPrefix(r.Class, "upgrader-") && !r.PredatesModel && r.Model == "":
+			upgraders++
+		}
+	}
+	if predating != existing {
+		t.Errorf("%d version-1 rows read intact and predating the model field, want %d", predating, existing)
+	}
+	if upgraders != children {
+		t.Errorf("%d children's rows recorded an empty model, want %d", upgraders, children)
 	}
 }
 
