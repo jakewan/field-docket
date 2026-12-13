@@ -1,10 +1,22 @@
 version: 2
 updates:
+  # Minor and patch bumps arrive as one PR per ecosystem, so routine updates
+  # cost one review rather than one each. Majors are left out of the groups and
+  # still arrive individually, because each needs its own changelog read and,
+  # for an action, sometimes its own workflow check.
   - package-ecosystem: gomod
     directory: /
     schedule:
       interval: weekly
+    groups:
+      go-minor-and-patch:
+        update-types: [minor, patch]
+        patterns: ["*"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    groups:
+      actions-minor-and-patch:
+        update-types: [minor, patch]
+        patterns: ["*"]
