@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"modernc.org/sqlite"
 )
 
 // TestOpenExistingRefusesAnythingButAStore covers the open a snapshot reads its
@@ -460,5 +462,29 @@ func textFileAt(t *testing.T, path string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte("shopping list: eggs, flour, milk\n"), 0o600); err != nil {
 		t.Fatalf("write text file: %v", err)
+	}
+}
+
+// TestNotADatabaseRefusalKeepsItsCause covers the refusal of a file that is
+// not a database: classifying it must not discard SQLite's own error, or
+// anything joined to it on the way out, such as a failure to close the
+// inspection connection.
+func TestNotADatabaseRefusalKeepsItsCause(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "field-docket.db")
+	textFileAt(t, path)
+
+	st, err := Open(context.Background(), path)
+	if err == nil {
+		if cerr := st.Close(); cerr != nil {
+			t.Errorf("close: %v", cerr)
+		}
+		t.Fatal("Open served a file that is not a database")
+	}
+	if !errors.Is(err, ErrNotAStore) {
+		t.Errorf("refusal is not ErrNotAStore: %v", err)
+	}
+	serr, ok := errors.AsType[*sqlite.Error](err)
+	if !ok || serr.Code() != sqliteNotADB {
+		t.Errorf("refusal dropped SQLite's error: %v", err)
 	}
 }

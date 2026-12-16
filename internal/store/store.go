@@ -60,11 +60,12 @@ func isBusy(err error) bool {
 
 // notAStoreIfNotADatabase reports a file SQLite cannot read as a database as
 // ErrNotAStore, so a store path naming one is refused like another program's
-// database rather than failing as though a store were broken. Any other error
-// passes through unchanged.
+// database rather than failing as though a store were broken. The original
+// error stays in the chain, with anything joined to it. Any other error passes
+// through unchanged.
 func notAStoreIfNotADatabase(err error) error {
 	if serr, ok := errors.AsType[*sqlite.Error](err); ok && serr.Code() == sqliteNotADB {
-		return fmt.Errorf("%w: it is not an SQLite database", ErrNotAStore)
+		return fmt.Errorf("%w: it is not an SQLite database (%w)", ErrNotAStore, err)
 	}
 	return err
 }
