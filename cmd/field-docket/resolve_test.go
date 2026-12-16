@@ -786,10 +786,16 @@ func TestServeRefusesAnotherProgramsDatabase(t *testing.T) {
 	if refusal == nil {
 		t.Fatal("openServed gave no refusal")
 	}
-	for _, want := range []string{path, "not a field-docket store", "--store"} {
+	for _, want := range []string{path, "not a field-docket store", "--store", "no schema or application ID"} {
 		if !strings.Contains(refusal.Error(), want) {
 			t.Errorf("refusal does not mention %q: %v", want, refusal)
 		}
+	}
+	// The refusal may promise only what every path to it keeps. A file
+	// replaced after the probe meets the store's own connection, which sets
+	// its journal mode on connecting, before migrate refuses it.
+	if strings.Contains(refusal.Error(), "nothing was written") {
+		t.Errorf("refusal promises the file was untouched, which a file replaced after the probe does not get: %v", refusal)
 	}
 }
 

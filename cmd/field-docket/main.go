@@ -87,7 +87,7 @@ func main() {
 func openServed(ctx context.Context, path string) (*store.Store, error, error) {
 	st, err := store.Open(ctx, path)
 	if errors.Is(err, store.ErrNotAStore) {
-		return nil, fmt.Errorf("the store path holds a database this server will not serve (%w); nothing was written to it. "+
+		return nil, fmt.Errorf("the store path holds a database this server will not serve (%w); no schema or application ID was written to it. "+
 			"Check that --store or the config's store names the store you meant", err), nil
 	}
 	return st, nil, err

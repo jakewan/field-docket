@@ -128,9 +128,11 @@ func migrate(ctx context.Context, db *sql.DB, existing bool) (err error) {
 	}()
 
 	// Admitted before any migration step runs, so a database another program
-	// keeps is refused untouched. Open has already probed a file it did not
-	// create; this repeats the check under the write lock, for a file replaced
-	// in between.
+	// keeps is refused before the store's schema or application ID is written
+	// to it. Open has already probed a file it did not create, leaving it
+	// untouched; this repeats the check under the write lock, for a file
+	// replaced in between, which the store's connection has by then switched
+	// into WAL mode — a change this check comes too late to prevent.
 	current, appID, err := admit(ctx, tx, existing)
 	if err != nil {
 		return err
