@@ -220,7 +220,24 @@ func dsn(path string, writable bool) string {
 	if writable {
 		params = append(params, "_txlock=immediate")
 	}
-	return "file:" + path + "?" + strings.Join(params, "&")
+	return "file:" + uriPath(path) + "?" + strings.Join(params, "&")
+}
+
+// uriPath escapes path for the path component of a SQLite "file:" URI.
+//
+// Everything else that touches the store — the permission check, file creation,
+// the startup report — acts on the path as written, so the URI must name that
+// same file. SQLite decodes %HH escapes in a URI's path, ends the path at ? or #
+// (https://sqlite.org/uri.html), and reads a leading // as an authority; the
+// driver also splits the DSN at its first ? to find its own parameters. Left
+// unescaped, any of those would open a different file from the one checked,
+// and the observations would go there instead.
+func uriPath(path string) string {
+	escaped := strings.NewReplacer("%", "%25", "?", "%3F", "#", "%23").Replace(path)
+	if strings.HasPrefix(escaped, "//") {
+		escaped = "/%2F" + escaped[2:]
+	}
+	return escaped
 }
 
 // Open connects to the store at path, creating and migrating it if needed.
