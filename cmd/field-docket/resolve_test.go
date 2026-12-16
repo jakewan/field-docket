@@ -811,3 +811,31 @@ func TestServeOpensAStore(t *testing.T) {
 		t.Errorf("close: %v", cerr)
 	}
 }
+
+// TestServeRefusesAFileThatIsNotADatabase covers a store path naming a file
+// that is no database at all. Like another program's database it is not a
+// store, so it is served as a refusal rather than ending the server with a
+// reason only the client's log would see.
+func TestServeRefusesAFileThatIsNotADatabase(t *testing.T) {
+	isolate(t)
+	path := filepath.Join(t.TempDir(), "notes.txt")
+	if err := os.WriteFile(path, []byte("shopping list: eggs, flour, milk\n"), 0o600); err != nil {
+		t.Fatalf("write text file: %v", err)
+	}
+
+	st, refusal, err := openServed(context.Background(), path)
+	if err != nil {
+		t.Fatalf("openServed failed instead of refusing: %v", err)
+	}
+	if st != nil {
+		if cerr := st.Close(); cerr != nil {
+			t.Errorf("close: %v", cerr)
+		}
+		t.Fatal("openServed opened a file that is not a database")
+	}
+	for _, want := range []string{path, "not an SQLite database", "--store"} {
+		if refusal == nil || !strings.Contains(refusal.Error(), want) {
+			t.Errorf("refusal does not mention %q: %v", want, refusal)
+		}
+	}
+}

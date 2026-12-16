@@ -79,7 +79,7 @@ func main() {
 	}
 }
 
-// openServed opens the store the server will serve. A path holding a database
+// openServed opens the store the server will serve. A path holding a file
 // that is not a field-docket store comes back as a refusal, not an error: like
 // the permission refusal it is a precondition decided from the file's header
 // and schema, never from an observation, and served through both tools it
@@ -87,7 +87,7 @@ func main() {
 func openServed(ctx context.Context, path string) (*store.Store, error, error) {
 	st, err := store.Open(ctx, path)
 	if errors.Is(err, store.ErrNotAStore) {
-		return nil, fmt.Errorf("the store path holds a database this server will not serve (%w); no schema or application ID was written to it. "+
+		return nil, fmt.Errorf("the store path holds a file this server will not serve (%w); no schema or application ID was written to it. "+
 			"Check that --store or the config's store names the store you meant", err), nil
 	}
 	return st, nil, err

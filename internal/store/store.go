@@ -48,10 +48,25 @@ const (
 	initBackoff  = 25 * time.Millisecond
 )
 
+// sqliteNotADB is SQLITE_NOTADB, declared here for the same reason as
+// sqliteBusy.
+const sqliteNotADB = 26
+
 // isBusy reports whether err is SQLite's "database is locked".
 func isBusy(err error) bool {
 	serr, ok := errors.AsType[*sqlite.Error](err)
 	return ok && serr.Code() == sqliteBusy
+}
+
+// notAStoreIfNotADatabase reports a file SQLite cannot read as a database as
+// ErrNotAStore, so a store path naming one is refused like another program's
+// database rather than failing as though a store were broken. Any other error
+// passes through unchanged.
+func notAStoreIfNotADatabase(err error) error {
+	if serr, ok := errors.AsType[*sqlite.Error](err); ok && serr.Code() == sqliteNotADB {
+		return fmt.Errorf("%w: it is not an SQLite database", ErrNotAStore)
+	}
+	return err
 }
 
 // timeLayout is the stored timestamp format: fixed width, always UTC.
@@ -314,7 +329,7 @@ func open(ctx context.Context, path string, existing bool, opts []Option) (s *St
 		// file, made before migrate could refuse it.
 		if !created {
 			if perr := probe(ctx, path); perr != nil {
-				return nil, fmt.Errorf("opening %s: %w", path, perr)
+				return nil, fmt.Errorf("opening %s: %w", path, notAStoreIfNotADatabase(perr))
 			}
 		}
 	}
@@ -350,7 +365,11 @@ func open(ctx context.Context, path string, existing bool, opts []Option) (s *St
 	st.readDB = readDB
 
 	if ierr := initialize(ctx, writeDB, existing); ierr != nil {
-		if existing {
+		// A refusal names the path, since the operator has to find the file
+		// that is not a store; on the creating path that is a file replaced
+		// after the probe.
+		ierr = notAStoreIfNotADatabase(ierr)
+		if existing || errors.Is(ierr, ErrNotAStore) {
 			return nil, fmt.Errorf("opening %s: %w", path, ierr)
 		}
 		return nil, ierr

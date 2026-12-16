@@ -64,6 +64,8 @@ func TestOpenExistingRefusesAnythingButAStore(t *testing.T) {
 			closedStoreAt(t, path)
 			rawDatabaseAt(t, path, "PRAGMA application_id = 1196444487")
 		}, "belongs to another program"},
+		// A mistyped path can land on a file that is no database at all.
+		{"a file that is not a database", textFileAt, "not an SQLite database"},
 	}
 
 	for _, tt := range tests {
@@ -365,6 +367,7 @@ func TestOpenRefusesAnotherProgramsDatabase(t *testing.T) {
 			closedStoreAt(t, path)
 			rawDatabaseAt(t, path, "PRAGMA application_id = 1196444487")
 		}},
+		{"a file that is not a database", textFileAt},
 	}
 
 	for _, tt := range tests {
@@ -448,5 +451,14 @@ func TestMigrateAdmitsUnderTheWriteLock(t *testing.T) {
 	}
 	if got := applicationIDOf(t, path); got != 0 {
 		t.Errorf("migrate marked another program's database as a store (application ID %#x)", got)
+	}
+}
+
+// textFileAt writes a file that is not an SQLite database: what a mistyped
+// store path lands on when it names someone's notes rather than a database.
+func textFileAt(t *testing.T, path string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte("shopping list: eggs, flour, milk\n"), 0o600); err != nil {
+		t.Fatalf("write text file: %v", err)
 	}
 }
