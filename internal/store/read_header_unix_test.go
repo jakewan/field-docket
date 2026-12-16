@@ -22,7 +22,7 @@ func TestReadHeaderRefusesAFIFOWithoutOpeningIt(t *testing.T) {
 	}
 
 	_, err := ReadHeader(path)
-	if !errors.Is(err, ErrNotAStore) || !strings.Contains(err.Error(), "not a regular file") {
+	if !errors.Is(err, ErrNotAStore) || !strings.Contains(err.Error(), "it is a named pipe, not a regular file") {
 		t.Errorf("ReadHeader = %v, want a refusal saying it is not a regular file", err)
 	}
 }

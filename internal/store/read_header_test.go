@@ -135,7 +135,7 @@ var headerFixtures = []struct {
 		if err := os.Mkdir(path, 0o700); err != nil {
 			t.Fatalf("mkdir: %v", err)
 		}
-	}, 0, "not a regular file"},
+	}, 0, "it is a directory, not a regular file"},
 }
 
 // TestReadHeaderTellsWhatTheFileIs covers each conclusion a header read can

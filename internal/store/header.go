@@ -106,7 +106,7 @@ func ReadHeader(path string) (HeaderKind, error) {
 		return HeaderUnknown, fmt.Errorf("inspecting %s: %w", path, err)
 	}
 	if !info.Mode().IsRegular() {
-		return HeaderUnknown, fmt.Errorf("%w: it is not a regular file (%s)", ErrNotAStore, info.Mode().Type())
+		return HeaderUnknown, fmt.Errorf("%w: it is %s, not a regular file", ErrNotAStore, describeType(info.Mode()))
 	}
 
 	f, err := os.Open(path)
@@ -162,6 +162,22 @@ func readHeader(f *os.File) (HeaderKind, error) {
 		return HeaderUnknown, errors.New("its application ID changed while it was read")
 	}
 	return HeaderUnknown, foreignApplicationID(int64(id))
+}
+
+// describeType names the kind of a path that is not a regular file, for an
+// operator reading why it was refused.
+func describeType(mode os.FileMode) string {
+	switch {
+	case mode.IsDir():
+		return "a directory"
+	case mode&os.ModeNamedPipe != 0:
+		return "a named pipe"
+	case mode&os.ModeSocket != 0:
+		return "a socket"
+	case mode&os.ModeDevice != 0:
+		return "a device"
+	}
+	return fmt.Sprintf("a file of type %s", mode.Type())
 }
 
 // applicationIDAt decodes the application ID from a database header as SQLite's
