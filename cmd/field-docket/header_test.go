@@ -456,3 +456,43 @@ func TestResolveStoreKeepsAHeaderRefusalWhenPermissionsCannotAllBeRead(t *testin
 		}
 	})
 }
+
+// TestSnapshotWarnsWithoutClaimingACopyItDidNotTake covers a loose source the
+// snapshot cannot open: the permission finding is still worth reporting, but
+// nothing has shown the file to be a docket, and no copy was taken.
+func TestSnapshotWarnsWithoutClaimingACopyItDidNotTake(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file mode bits are synthesised on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file whatever its mode")
+	}
+	isolate(t)
+	source := filepath.Join(t.TempDir(), "source.db")
+	seedStore(t, source)
+	// Loose for group and others, and unreadable by the owner, so the header
+	// cannot be read and the open fails for a reason other than its content.
+	if err := os.Chmod(source, 0o044); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(source, 0o600); err != nil {
+			t.Errorf("restore mode: %v", err)
+		}
+	})
+	logged := captureLog(t)
+
+	err := runSnapshot(context.Background(), []string{"--store", source, filepath.Join(t.TempDir(), "backup.db")})
+	if err == nil {
+		t.Fatal("snapshot of an unreadable source succeeded")
+	}
+	log := logged.String()
+	if !strings.Contains(log, "reachable by more than its owner") {
+		t.Errorf("the permission finding was not reported; the log read:\n%s", log)
+	}
+	for _, claim := range []string{"this copy is", "may have been modified"} {
+		if strings.Contains(log, claim) {
+			t.Errorf("the log says %q of a source that was never opened:\n%s", claim, log)
+		}
+	}
+}

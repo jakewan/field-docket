@@ -476,12 +476,19 @@ func runSnapshot(ctx context.Context, args []string) error {
 	// Its own wording rather than the served message, which offers taking a
 	// snapshot as the way forward — advice that reads as a loop to someone who
 	// is already taking one. It follows the open, so a file the open shows is
-	// not a store gets no warning; a failure for any other reason, such as a
-	// newer schema, still gets it, since such a file may well be a docket.
+	// not a store gets no warning. A failure for any other reason, such as a
+	// newer schema, still reports the permission finding, since such a file may
+	// well be a docket, but not the record and the copy that only an open that
+	// succeeded shows.
 	if target.unusable != nil {
-		log.Printf("field-docket snapshot: %s is reachable by more than its owner, "+
-			"so the record it holds may have been modified; this copy is consistent but not untouched: taking it opens the docket",
-			target.path)
+		if err != nil {
+			log.Printf("field-docket snapshot: %s is reachable by more than its owner, and it could not be opened, "+
+				"so nothing shows whether it holds a docket; no copy was taken", target.path)
+		} else {
+			log.Printf("field-docket snapshot: %s is reachable by more than its owner, "+
+				"so the record it holds may have been modified; this copy is consistent but not untouched: taking it opens the docket",
+				target.path)
+		}
 	}
 	if err != nil {
 		return err
