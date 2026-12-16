@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -235,5 +236,135 @@ func TestReadHeaderOfAnUnreadableFileIsUnknown(t *testing.T) {
 	kind, err := ReadHeader(path)
 	if kind != HeaderUnknown || err == nil || errors.Is(err, ErrNotAStore) {
 		t.Errorf("ReadHeader = (%v, %v), want %v with the read error", kind, err, HeaderUnknown)
+	}
+}
+
+// shiftingHeader is a database header whose application ID reads as first on
+// the first read and as later on any read after, as a checkpoint copying the
+// header's page back could make it look to a reader taking no locks.
+type shiftingHeader struct {
+	first, later int32
+	reads        int
+}
+
+func (h *shiftingHeader) ReadAt(p []byte, off int64) (int, error) {
+	id := h.later
+	if h.reads == 0 {
+		id = h.first
+	}
+	h.reads++
+	header := make([]byte, headerSize)
+	copy(header, sqliteMagic)
+	binary.BigEndian.PutUint32(header[applicationIDOffset:], uint32(id))
+	if off >= int64(len(header)) {
+		return 0, io.EOF
+	}
+	n := copy(p, header[off:])
+	if n < len(p) {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+// TestReadHeaderActsOnAForeignIDOnlyWhenTwoReadsAgree pins that a foreign
+// application ID is refused only when it reads the same twice. A refusal on a
+// torn read would turn a store mid-checkpoint away as another program's; left
+// unrefused, SQLite reads the ID again under its locks and decides.
+func TestReadHeaderActsOnAForeignIDOnlyWhenTwoReadsAgree(t *testing.T) {
+	const foreign int32 = 1196444487
+	tests := []struct {
+		name        string
+		later       int32
+		wantRefusal bool
+	}{
+		{name: "two reads agree", later: foreign, wantRefusal: true},
+		{name: "the second read differs", later: applicationID},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			kind, err := readHeader(&shiftingHeader{first: foreign, later: tt.later})
+			if got := errors.Is(err, ErrNotAStore); got != tt.wantRefusal {
+				t.Fatalf("readHeader refused = %v (%v), want %v", got, err, tt.wantRefusal)
+			}
+			// Either way the header settles nothing it can act on.
+			if kind != HeaderUnknown || err == nil {
+				t.Errorf("readHeader = (%v, %v), want HeaderUnknown with a reason", kind, err)
+			}
+		})
+	}
+}
+
+// TestReadHeaderNeverRefusesAStoreBeingCreated pins the header read against the
+// normal case of several sessions starting at once: while other processes race
+// to create the store at the path, every read of its header must conclude
+// something short of a refusal. A refusal there would turn a session away from
+// its own docket over a file another session was half-way through making.
+func TestReadHeaderNeverRefusesAStoreBeingCreated(t *testing.T) {
+	if testing.Short() {
+		t.Skip("spawns child processes")
+	}
+	const rounds, creators = 3, 3
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("locate test binary: %v", err)
+	}
+	for round := range rounds {
+		path := filepath.Join(t.TempDir(), fmt.Sprintf("field-docket-%d.db", round))
+		var cmds []*exec.Cmd
+		var stdins []io.WriteCloser
+		ready := make(chan error, creators)
+		for range creators {
+			cmd := exec.Command(exe, "-test.run=^$")
+			cmd.Env = append(childEnv(), envHoldDB+"="+path)
+			stdin, serr := cmd.StdinPipe()
+			if serr != nil {
+				t.Fatalf("creator stdin: %v", serr)
+			}
+			stdout, serr := cmd.StdoutPipe()
+			if serr != nil {
+				t.Fatalf("creator stdout: %v", serr)
+			}
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			if serr := cmd.Start(); serr != nil {
+				t.Fatalf("start creator: %v", serr)
+			}
+			cmds, stdins = append(cmds, cmd), append(stdins, stdin)
+			go func() {
+				line, rerr := bufio.NewReader(stdout).ReadString('\n')
+				if rerr == nil && strings.TrimSpace(line) != "ready" {
+					rerr = fmt.Errorf("creator said %q", line)
+				}
+				ready <- rerr
+			}()
+		}
+
+		var reads int
+		seen := map[HeaderKind]int{}
+		for pending := creators; pending > 0; {
+			select {
+			case rerr := <-ready:
+				if rerr != nil {
+					t.Errorf("creator did not become ready: %v", rerr)
+				}
+				pending--
+			default:
+				kind, herr := ReadHeader(path)
+				reads++
+				seen[kind]++
+				if errors.Is(herr, ErrNotAStore) {
+					t.Errorf("round %d, read %d: ReadHeader refused a store being created: %v", round, reads, herr)
+				}
+			}
+		}
+		for i, stdin := range stdins {
+			if cerr := stdin.Close(); cerr != nil {
+				t.Errorf("release creator: %v", cerr)
+			}
+			if werr := cmds[i].Wait(); werr != nil {
+				t.Errorf("creator: %v", werr)
+			}
+		}
+		t.Logf("round %d: %d reads, kinds seen %v", round, reads, seen)
 	}
 }

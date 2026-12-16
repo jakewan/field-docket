@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"syscall"
 )
 
 // HeaderKind is what ReadHeader concluded about the file at a store path, when
@@ -20,9 +21,9 @@ const (
 	// HeaderEmpty: an empty file, which Open makes into a new store.
 	HeaderEmpty
 	// HeaderUnmarked: an SQLite database whose header carries no application
-	// ID. That is no evidence either way: it is the header of a store in use,
-	// of one written before stores carried the ID, and of most other programs'
-	// databases.
+	// ID. That is no evidence either way: it is the header of a store whose ID
+	// has not yet been checkpointed into the file, of one written before
+	// stores carried the ID, and of most other programs' databases.
 	HeaderUnmarked
 	// HeaderMarked: an SQLite database whose header carries this store's
 	// application ID.
@@ -53,7 +54,7 @@ func (k HeaderKind) String() string {
 // bytes, and the application ID is the big-endian integer at offset 68. These
 // are a published file format, stable across SQLite 3; were they to move, the
 // header read would refuse real stores as not being databases, which the
-// agreement spec in read_header_test.go would catch.
+// closed-store fixture of TestReadHeaderTellsWhatTheFileIs would catch.
 var sqliteMagic = []byte("SQLite format 3\x00")
 
 const (
@@ -89,14 +90,17 @@ func foreignApplicationID(id int64) error {
 // it before opening any store.
 //
 // Only a header that proves the file is not a store is refused, never one
-// that merely lacks this store's mark. While any connection has a WAL-mode
-// database open, the current copy of the header's page can live in the -wal
-// rather than the file (fileformat2 §4.5), so a store in use reads as
-// unmarked here until a checkpoint, and so does a copy taken from it.
+// that merely lacks this store's mark. In a WAL-mode database the current copy
+// of the header's page can live in the -wal rather than the file until a
+// checkpoint copies it back (fileformat2 §4.5), so a newly made store, an older
+// one first opened by a build that marks it, and a copy taken from either read
+// as unmarked here until then.
 //
-// A path that is not a regular file is refused without being opened: opening a
-// named pipe for reading blocks until something writes to it, which would hang
-// startup with nothing said.
+// A path that is not a regular file is refused, and where this first check
+// sees it, without being opened: opening a named pipe for reading blocks until
+// something writes to it, which would hang startup with nothing said. The open
+// that follows is non-blocking and checks what it opened, so a pipe put in the
+// path's place between the two is refused rather than hanging.
 func ReadHeader(path string) (HeaderKind, error) {
 	info, err := os.Stat(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -106,17 +110,29 @@ func ReadHeader(path string) (HeaderKind, error) {
 		return HeaderUnknown, fmt.Errorf("inspecting %s: %w", path, err)
 	}
 	if !info.Mode().IsRegular() {
-		return HeaderUnknown, fmt.Errorf("%w: it is %s, not a regular file", ErrNotAStore, describeType(info.Mode()))
+		return HeaderUnknown, notARegularFile(info.Mode())
 	}
+	return readHeaderFile(path)
+}
 
-	f, err := os.Open(path)
+// notARegularFile refuses a path whose mode shows it is not a regular file.
+func notARegularFile(mode os.FileMode) error {
+	return fmt.Errorf("%w: it is %s, not a regular file", ErrNotAStore, describeType(mode))
+}
+
+// readHeaderFile opens path and reads its header. O_NONBLOCK makes opening a
+// named pipe return at once rather than wait for a writer, and has no effect on
+// a regular file, so the check of what was opened can refuse a pipe without
+// the open first hanging on it.
+func readHeaderFile(path string) (HeaderKind, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return HeaderAbsent, nil
 	}
 	if err != nil {
 		return HeaderUnknown, fmt.Errorf("reading the header of %s: %w", path, err)
 	}
-	kind, rerr := readHeader(f)
+	kind, rerr := readOpened(f)
 	if cerr := f.Close(); cerr != nil && rerr == nil {
 		return HeaderUnknown, fmt.Errorf("reading the header of %s: %w", path, cerr)
 	}
@@ -126,16 +142,32 @@ func ReadHeader(path string) (HeaderKind, error) {
 	return kind, rerr
 }
 
-// readHeader classifies the header read from f.
-func readHeader(f *os.File) (HeaderKind, error) {
+// readOpened refuses an opened file that is not a regular file, and reads the
+// header of one that is.
+func readOpened(f *os.File) (HeaderKind, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return HeaderUnknown, err
+	}
+	if !info.Mode().IsRegular() {
+		return HeaderUnknown, notARegularFile(info.Mode())
+	}
+	return readHeader(f)
+}
+
+// readHeader classifies the header read from r. It reads through
+// io.ReaderAt, by offset, so the two reads of an application ID can be given
+// differing bytes in a test, which no file on disk can be made to do on cue.
+func readHeader(r io.ReaderAt) (HeaderKind, error) {
 	header := make([]byte, headerSize)
-	n, err := io.ReadFull(f, header)
+	n, err := r.ReadAt(header, 0)
 	switch {
-	case n == 0 && (err == nil || errors.Is(err, io.EOF)):
+	case n == headerSize:
+	case n == 0 && errors.Is(err, io.EOF):
 		return HeaderEmpty, nil
-	case errors.Is(err, io.ErrUnexpectedEOF):
+	case errors.Is(err, io.EOF):
 		return HeaderUnknown, notADatabase(fmt.Errorf("it is %d bytes long, shorter than an SQLite header", n))
-	case err != nil:
+	default:
 		return HeaderUnknown, err
 	}
 	if !bytes.Equal(header[:len(sqliteMagic)], sqliteMagic) {
@@ -155,11 +187,11 @@ func readHeader(f *os.File) (HeaderKind, error) {
 	// four bytes part-written. A foreign ID is acted on only when a second read
 	// agrees; otherwise SQLite, which reads under its locks, decides.
 	again := make([]byte, 4)
-	if _, aerr := f.ReadAt(again, applicationIDOffset); aerr != nil {
+	if _, aerr := r.ReadAt(again, applicationIDOffset); aerr != nil {
 		return HeaderUnknown, aerr
 	}
 	if !bytes.Equal(again, header[applicationIDOffset:applicationIDOffset+4]) {
-		return HeaderUnknown, errors.New("its application ID changed while it was read")
+		return HeaderUnknown, errors.New("its application ID read differently on a second read")
 	}
 	return HeaderUnknown, foreignApplicationID(int64(id))
 }
