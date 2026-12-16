@@ -127,20 +127,13 @@ func migrate(ctx context.Context, db *sql.DB, existing bool) (err error) {
 		}
 	}()
 
-	var current, appID int
-	if serr := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&current); serr != nil {
-		return fmt.Errorf("reading schema version: %w", serr)
-	}
-	if serr := tx.QueryRowContext(ctx, `PRAGMA application_id`).Scan(&appID); serr != nil {
-		return fmt.Errorf("reading application ID: %w", serr)
-	}
-
-	// Identified before any migration step runs, so a database another program
-	// keeps is refused untouched.
-	if existing {
-		if ierr := identify(ctx, tx, current, appID); ierr != nil {
-			return ierr
-		}
+	// Admitted before any migration step runs, so a database another program
+	// keeps is refused untouched. Open has already probed a file it did not
+	// create; this repeats the check under the write lock, for a file replaced
+	// in between.
+	current, appID, err := admit(ctx, tx, existing)
+	if err != nil {
+		return err
 	}
 
 	// The ladder only climbs, so a store already past this binary's version is
@@ -191,12 +184,42 @@ func migrate(ctx context.Context, db *sql.DB, existing bool) (err error) {
 	return nil
 }
 
-// errNotAStore reports a database that is not a field-docket store: an empty
+// ErrNotAStore reports a database that is not a field-docket store: an empty
 // file left by an interrupted first open, or a database another program keeps.
-var errNotAStore = errors.New("not a field-docket store")
+var ErrNotAStore = errors.New("not a field-docket store")
+
+// admit reads the database's schema version and application ID and decides
+// whether it may be opened as a store, before anything is written to it.
+//
+// A database with no schema version and no schema objects at all is a store
+// not yet made — a file Open just created, or one an interrupted first open
+// left empty — and Open may make it one. OpenExisting never may, since a
+// snapshot of a store just made would be an empty docket copied over a
+// backup. Anything else must be identified as a store.
+func admit(ctx context.Context, tx *sql.Tx, existing bool) (version, appID int, err error) {
+	if serr := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); serr != nil {
+		return 0, 0, fmt.Errorf("reading schema version: %w", serr)
+	}
+	if serr := tx.QueryRowContext(ctx, `PRAGMA application_id`).Scan(&appID); serr != nil {
+		return 0, 0, fmt.Errorf("reading application ID: %w", serr)
+	}
+	if !existing && version == 0 && appID == 0 {
+		var objects int
+		if serr := tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master`).Scan(&objects); serr != nil {
+			return 0, 0, fmt.Errorf("reading schema: %w", serr)
+		}
+		if objects == 0 {
+			return version, appID, nil
+		}
+	}
+	if ierr := identify(ctx, tx, version, appID); ierr != nil {
+		return 0, 0, ierr
+	}
+	return version, appID, nil
+}
 
 // identify decides whether the database a transaction is open on is a
-// field-docket store, for OpenExisting, before anything is written to it.
+// field-docket store, before anything is written to it.
 //
 // The application ID is the evidence SQLite designates, so it decides where it
 // is set: this store's ID accepts, another program's refuses. A store written
@@ -212,13 +235,13 @@ func identify(ctx context.Context, tx *sql.Tx, version, appID int) error {
 	case appID == applicationID:
 		return nil
 	case appID != 0:
-		return fmt.Errorf("%w: it belongs to another program (application ID %#x)", errNotAStore, appID)
+		return fmt.Errorf("%w: it belongs to another program (application ID %#x)", ErrNotAStore, appID)
 	case version == 0:
-		return fmt.Errorf("%w: its schema was never created", errNotAStore)
+		return fmt.Errorf("%w: it has no field-docket schema", ErrNotAStore)
 	case version < 0:
 		// No store has one, and below the first migration the reference
 		// schema is empty, so an empty observation table would match it.
-		return fmt.Errorf("%w: its schema version %d is one no store has", errNotAStore, version)
+		return fmt.Errorf("%w: its schema version %d is one no store has", ErrNotAStore, version)
 	}
 
 	want, err := ladderColumns(ctx, version)
@@ -230,7 +253,7 @@ func identify(ctx context.Context, tx *sql.Tx, version, appID int) error {
 		return err
 	}
 	if !slices.Equal(got, want) {
-		return fmt.Errorf("%w: its observation table is not the one schema version %d defines", errNotAStore, version)
+		return fmt.Errorf("%w: its observation table is not the one schema version %d defines", ErrNotAStore, version)
 	}
 	return nil
 }

@@ -754,3 +754,54 @@ func TestSnapshotRefusesASourceThatIsNotAStore(t *testing.T) {
 		})
 	}
 }
+
+// TestServeRefusesAnotherProgramsDatabase covers the server pointed at a path
+// holding a database field-docket did not make. Exiting would put the reason on
+// stderr, which reaches only the client's log; served as a refusal, both tools
+// tell the calling agent why, as the permission refusal does.
+func TestServeRefusesAnotherProgramsDatabase(t *testing.T) {
+	isolate(t)
+	path := filepath.Join(t.TempDir(), "other.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("open foreign database: %v", err)
+	}
+	if _, eerr := db.ExecContext(context.Background(), "CREATE TABLE notes (body TEXT)"); eerr != nil {
+		t.Fatalf("create foreign table: %v", eerr)
+	}
+	if cerr := db.Close(); cerr != nil {
+		t.Fatalf("close foreign database: %v", cerr)
+	}
+
+	st, refusal, err := openServed(context.Background(), path)
+	if err != nil {
+		t.Fatalf("openServed failed instead of refusing: %v", err)
+	}
+	if st != nil {
+		if cerr := st.Close(); cerr != nil {
+			t.Errorf("close: %v", cerr)
+		}
+		t.Fatal("openServed opened another program's database")
+	}
+	if refusal == nil {
+		t.Fatal("openServed gave no refusal")
+	}
+	for _, want := range []string{path, "not a field-docket store", "--store"} {
+		if !strings.Contains(refusal.Error(), want) {
+			t.Errorf("refusal does not mention %q: %v", want, refusal)
+		}
+	}
+}
+
+// TestServeOpensAStore covers the ordinary path through the same helper.
+func TestServeOpensAStore(t *testing.T) {
+	isolate(t)
+	path := filepath.Join(t.TempDir(), "store.db")
+	st, refusal, err := openServed(context.Background(), path)
+	if err != nil || refusal != nil || st == nil {
+		t.Fatalf("openServed = (%v, %v, %v), want an open store", st, refusal, err)
+	}
+	if cerr := st.Close(); cerr != nil {
+		t.Errorf("close: %v", cerr)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -338,5 +339,114 @@ func TestSnapshotCopiesOnlyAStore(t *testing.T) {
 	}
 	if got, rerr := os.ReadFile(dest); rerr != nil || !bytes.Equal(got, previous) {
 		t.Errorf("the previous backup was replaced (read error %v)", rerr)
+	}
+}
+
+// TestOpenRefusesAnotherProgramsDatabase covers the server's open of a path
+// that already holds a database field-docket did not make, as a mistyped
+// --store or config can name. Serving it would migrate this store's tables
+// into another program's file and mark it as a store, after which a snapshot
+// would trust the mark. The open must refuse instead, with the error the
+// composition root serves as a refusal, and leave the file as it found it.
+func TestOpenRefusesAnotherProgramsDatabase(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(t *testing.T, path string)
+	}{
+		{"one with no schema version", func(t *testing.T, path string) { foreignDatabaseAt(t, path, 0) }},
+		{"one at a store's version", func(t *testing.T, path string) { foreignDatabaseAt(t, path, schemaVersion) }},
+		{"one at a negative version", func(t *testing.T, path string) { foreignDatabaseAt(t, path, -1) }},
+		{"one with its own observation table", func(t *testing.T, path string) {
+			rawDatabaseAt(t, path,
+				"CREATE TABLE observation (station TEXT, temperature REAL)",
+				"PRAGMA user_version = 1")
+		}},
+		{"a store-shaped one another program has claimed", func(t *testing.T, path string) {
+			closedStoreAt(t, path)
+			rawDatabaseAt(t, path, "PRAGMA application_id = 1196444487")
+		}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "field-docket.db")
+			tt.setup(t, path)
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read before: %v", err)
+			}
+
+			st, err := Open(context.Background(), path)
+			if err == nil {
+				if cerr := st.Close(); cerr != nil {
+					t.Errorf("close: %v", cerr)
+				}
+				t.Fatal("Open served a database that is not a store")
+			}
+			if !errors.Is(err, ErrNotAStore) {
+				t.Errorf("refusal is not ErrNotAStore, so it would not be served as a refusal: %v", err)
+			}
+			after, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read after: %v", err)
+			}
+			if !bytes.Equal(before, after) {
+				t.Errorf("refusing changed the file (%d bytes before, %d after)", len(before), len(after))
+			}
+			for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+				if _, serr := os.Stat(path + suffix); serr == nil {
+					t.Errorf("refusing left a %s file beside it", suffix)
+				}
+			}
+
+			// The sequence that mattered: once the server has been pointed at
+			// it, a snapshot must still refuse it.
+			if st, oerr := OpenExisting(context.Background(), path); oerr == nil {
+				if cerr := st.Close(); cerr != nil {
+					t.Errorf("close: %v", cerr)
+				}
+				t.Error("after the server's open, a snapshot accepted it")
+			}
+		})
+	}
+}
+
+// TestOpenStillMakesAStoreOfAnEmptyFile covers what the server must keep
+// doing: an empty file at the store path — left by an earlier open that was
+// interrupted before writing the schema — is a store not yet made, not
+// another program's database.
+func TestOpenStillMakesAStoreOfAnEmptyFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "field-docket.db")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatalf("create empty file: %v", err)
+	}
+	closedStoreAt(t, path)
+	if got := applicationIDOf(t, path); got != applicationID {
+		t.Errorf("application ID = %#x, want %#x", got, applicationID)
+	}
+}
+
+// TestMigrateAdmitsUnderTheWriteLock covers the check migrate repeats after
+// Open's probe. A file replaced between the probe and the migration — by
+// another program, or through a re-pointed directory link — reaches migrate
+// without having been probed, so migrate must refuse it on its own.
+func TestMigrateAdmitsUnderTheWriteLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "field-docket.db")
+	foreignDatabaseAt(t, path, schemaVersion)
+
+	db, err := sql.Open("sqlite", dsn(path, true, false))
+	if err != nil {
+		t.Fatalf("open handle: %v", err)
+	}
+	t.Cleanup(func() {
+		if cerr := db.Close(); cerr != nil {
+			t.Errorf("close handle: %v", cerr)
+		}
+	})
+	if merr := migrate(context.Background(), db, false); !errors.Is(merr, ErrNotAStore) {
+		t.Errorf("migrate = %v, want ErrNotAStore", merr)
+	}
+	if got := applicationIDOf(t, path); got != 0 {
+		t.Errorf("migrate marked another program's database as a store (application ID %#x)", got)
 	}
 }

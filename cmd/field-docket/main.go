@@ -59,20 +59,38 @@ func main() {
 	if refusal != nil {
 		log.Printf("field-docket: %v", refusal)
 	} else {
-		st, err = store.Open(ctx, target.path)
+		st, refusal, err = openServed(ctx, target.path)
 		if err != nil {
 			log.Fatalf("field-docket: %v", err)
 		}
-		defer func() {
-			if cerr := st.Close(); cerr != nil {
-				log.Printf("field-docket: closing store: %v", cerr)
-			}
-		}()
+		if refusal != nil {
+			log.Printf("field-docket: %v", refusal)
+		} else {
+			defer func() {
+				if cerr := st.Close(); cerr != nil {
+					log.Printf("field-docket: closing store: %v", cerr)
+				}
+			}()
+		}
 	}
 
 	if rerr := run(ctx, server.New(st, refusal), &mcp.StdioTransport{}); rerr != nil {
 		log.Fatalf("mcp server: %v", rerr)
 	}
+}
+
+// openServed opens the store the server will serve. A path holding a database
+// that is not a field-docket store comes back as a refusal, not an error: like
+// the permission refusal it is a precondition decided from the file's header
+// and schema, never from an observation, and served through both tools it
+// reaches the calling agent rather than only the client's log.
+func openServed(ctx context.Context, path string) (*store.Store, error, error) {
+	st, err := store.Open(ctx, path)
+	if errors.Is(err, store.ErrNotAStore) {
+		return nil, fmt.Errorf("the store path holds a database this server will not serve (%w); nothing was written to it. "+
+			"Check that --store or the config's store names the store you meant", err), nil
+	}
+	return st, nil, err
 }
 
 // storeSource records what named the store path, so a report can tell a store

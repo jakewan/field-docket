@@ -16,7 +16,7 @@ field-docket gives a session somewhere to put them. An agent records a short obs
 
 This is the design's load-bearing constraint, and it is enforced structurally rather than by convention.
 
-Recording is append-only and never gated. No stored state can cause a write to be refused, skipped, or silently dropped — a `record_observation` call fails only if its input is malformed, or if the docket itself cannot be served at all — for example because its files are reachable beyond their owner (see below), or because `--require-store` ruled out the only store it could have used (see [Choosing the store](#choosing-the-store)). The observation table carries no column referring to any judgment about it, and `BEFORE UPDATE` / `BEFORE DELETE` triggers reject row mutation at the SQL layer.
+Recording is append-only and never gated. No stored state can cause a write to be refused, skipped, or silently dropped — a `record_observation` call fails only if its input is malformed, or if the docket itself cannot be served at all — for example because its files are reachable beyond their owner (see below), because `--require-store` ruled out the only store it could have used (see [Choosing the store](#choosing-the-store)), or because the store path holds another program's SQLite database (see [Storage](#storage)). The observation table carries no column referring to any judgment about it, and `BEFORE UPDATE` / `BEFORE DELETE` triggers reject row mutation at the SQL layer.
 
 What the invariant forbids is a *judgment about the record* deciding whether a write happens. An *environment precondition* — no disk, an unreadable database, a docket whose files something else has touched, a store the operator said not to fall back to — is a different thing: the docket is unavailable, and saying so is not deciding what is worth recording.
 
@@ -85,7 +85,7 @@ To go on using a docket as it is, list its path under `allow_unsafe_permissions`
 
 ## Storage
 
-SQLite in WAL mode, by default at `$XDG_STATE_HOME/field-docket/field-docket.db` (falling back to `~/.local/state`). The database carries SQLite's application ID `0x46444B54` (ASCII `FDKT`), which `file` reports as `application id 1178880852`, telling it apart from other SQLite databases. [Choosing the store](#choosing-the-store) covers putting it elsewhere.
+SQLite in WAL mode, by default at `$XDG_STATE_HOME/field-docket/field-docket.db` (falling back to `~/.local/state`). The database carries SQLite's application ID `0x46444B54` (ASCII `FDKT`), which `file` reports as `application id 1178880852`, telling it apart from other SQLite databases. The server will not serve a database at the store path that is not a store — one carrying another program's application ID, or an unmarked one whose schema is not one field-docket's migrations produce — and leaves it untouched; an empty file is made into a new store, and a store written before the application ID existed is recognized by its schema and marked. [Choosing the store](#choosing-the-store) covers putting it elsewhere.
 
 WAL is what allows several agent sessions on one machine to read and write the same store concurrently. It relies on shared memory, so the store must live on a local filesystem — placing it on NFS, SMB, or a sync-service folder will corrupt it.
 

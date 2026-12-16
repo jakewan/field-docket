@@ -302,8 +302,21 @@ func open(ctx context.Context, path string, existing bool, opts []Option) (s *St
 			}
 			return nil, fmt.Errorf("checking store %s: %w", path, serr)
 		}
-	} else if cerr := createStoreFile(path); cerr != nil {
-		return nil, cerr
+	} else {
+		created, cerr := createStoreFile(path)
+		if cerr != nil {
+			return nil, cerr
+		}
+		// A file this open did not create may be another program's database.
+		// It is admitted through a connection that changes nothing before the
+		// store's own handles connect, because their DSN switches the file
+		// into WAL mode on connecting — a lasting change to someone else's
+		// file, made before migrate could refuse it.
+		if !created {
+			if perr := probe(ctx, path); perr != nil {
+				return nil, fmt.Errorf("opening %s: %w", path, perr)
+			}
+		}
 	}
 
 	st := &Store{now: time.Now}
@@ -354,20 +367,49 @@ func open(ctx context.Context, path string, existing bool, opts []Option) (s *St
 // creates them, during the first WAL-mode open — earlier than any chmod could
 // run. Observations can carry project detail, so the mode has to be right at
 // creation rather than corrected afterwards.
-func createStoreFile(path string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("creating store directory: %w", err)
+//
+// created reports whether this call made the file, as opposed to finding one.
+func createStoreFile(path string) (created bool, err error) {
+	if merr := os.MkdirAll(filepath.Dir(path), 0o700); merr != nil {
+		return false, fmt.Errorf("creating store directory: %w", merr)
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	switch {
 	case err == nil:
 		if cerr := f.Close(); cerr != nil {
-			return fmt.Errorf("closing newly created store file: %w", cerr)
+			return false, fmt.Errorf("closing newly created store file: %w", cerr)
 		}
+		return true, nil
 	case !errors.Is(err, os.ErrExist):
-		return fmt.Errorf("creating store file: %w", err)
+		return false, fmt.Errorf("creating store file: %w", err)
 	}
-	return nil
+	return false, nil
+}
+
+// probe admits the database at path as Open would, through a connection that
+// creates nothing and sets no journal mode, inside a read-only transaction, so
+// a database refused here is left exactly as it was found.
+func probe(ctx context.Context, path string) (err error) {
+	db, err := sql.Open("sqlite", dsn(path, false, true))
+	if err != nil {
+		return fmt.Errorf("opening for inspection: %w", err)
+	}
+	defer func() {
+		if cerr := db.Close(); cerr != nil {
+			err = errors.Join(err, fmt.Errorf("closing inspection: %w", cerr))
+		}
+	}()
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return fmt.Errorf("beginning inspection: %w", err)
+	}
+	defer func() {
+		if rerr := tx.Rollback(); rerr != nil && !errors.Is(rerr, sql.ErrTxDone) {
+			err = errors.Join(err, fmt.Errorf("ending inspection: %w", rerr))
+		}
+	}()
+	_, _, err = admit(ctx, tx, false)
+	return err
 }
 
 // initialize establishes the connection and brings the schema up to date,
@@ -762,7 +804,7 @@ func checkCopy(ctx context.Context, path string) (err error) {
 		return fmt.Errorf("reading snapshot copy's application ID: %w", serr)
 	}
 	if appID != applicationID {
-		return fmt.Errorf("checking snapshot copy, which is %w; the source changed after it was opened, and the destination was left as it was", errNotAStore)
+		return fmt.Errorf("checking snapshot copy, which is %w; the source changed after it was opened, and the destination was left as it was", ErrNotAStore)
 	}
 	return nil
 }
