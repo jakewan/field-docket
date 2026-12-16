@@ -402,3 +402,57 @@ func TestSnapshotSaysWhatTheSourceIs(t *testing.T) {
 		})
 	}
 }
+
+// longestNamePath is a path whose final component is as long as most
+// filesystems allow, so the store's sidecar paths, which extend it, are too
+// long to inspect while the file itself can still be read.
+func longestNamePath(t *testing.T) string {
+	t.Helper()
+	return filepath.Join(t.TempDir(), strings.Repeat("x", 255))
+}
+
+// TestResolveStoreKeepsAHeaderRefusalWhenPermissionsCannotAllBeRead covers a
+// permission inspection that fails part-way. Where the header has already
+// shown the file is not a store, nothing will be served whatever the modes
+// are, so that refusal is what the operator gets, with the findings collected
+// before the failure and word that the inspection was incomplete. Where the
+// file might still be served, an incomplete inspection is no basis to serve
+// it, so the failure stays an error.
+func TestResolveStoreKeepsAHeaderRefusalWhenPermissionsCannotAllBeRead(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file mode bits are synthesised on Windows")
+	}
+	t.Run("a file the header refuses", func(t *testing.T) {
+		isolate(t)
+		path := longestNamePath(t)
+		if err := os.WriteFile(path, []byte(strings.Repeat("a shopping list, not a database\n", 8)), 0o644); err != nil {
+			t.Skipf("cannot create a file with a %d-byte name here: %v", 255, err)
+		}
+		if err := os.Chmod(path, 0o644); err != nil {
+			t.Fatalf("chmod: %v", err)
+		}
+		target, err := resolveStore(context.Background(), storeFlags{store: path})
+		if err != nil {
+			t.Fatalf("resolveStore = %v, want the header's refusal kept", err)
+		}
+		if target.notAStore == nil {
+			t.Fatal("notAStore is nil, want the header's refusal")
+		}
+		msg := target.refusal().Error()
+		for _, want := range []string{"not an SQLite database", "has mode 0644", "could not all be checked"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("refusal does not say %q:\n%s", want, msg)
+			}
+		}
+	})
+	t.Run("a file that might be served", func(t *testing.T) {
+		isolate(t)
+		path := longestNamePath(t)
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Skipf("cannot create a file with a %d-byte name here: %v", 255, err)
+		}
+		if _, err := resolveStore(context.Background(), storeFlags{store: path}); err == nil {
+			t.Error("resolveStore succeeded, want the incomplete permission inspection to stop it")
+		}
+	})
+}

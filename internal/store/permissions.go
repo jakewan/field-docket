@@ -231,6 +231,9 @@ func shellQuote(path string) string {
 // beyond their owner: the database itself and, when they exist, its -wal and
 // -shm sidecars.
 //
+// An error comes back with the findings made before it, so a caller that can
+// act without the rest still reports what was found.
+//
 // A store the server created is 0600 and reports nothing, as does a path with
 // no store on it yet. Findings therefore mean something outside this program
 // touched the files — which is why the caller treats them as a question about
@@ -275,7 +278,7 @@ func CheckPermissions(path string) ([]PermissionIssue, error) {
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
-			return nil, fmt.Errorf("inspecting %s: %w", p, err)
+			return issues, fmt.Errorf("inspecting %s: %w", p, err)
 		}
 
 		if info.Mode()&os.ModeSymlink != 0 {
@@ -288,7 +291,7 @@ func CheckPermissions(path string) ([]PermissionIssue, error) {
 				if errors.Is(err, os.ErrNotExist) {
 					continue
 				}
-				return nil, fmt.Errorf("inspecting %s: %w", p, err)
+				return issues, fmt.Errorf("inspecting %s: %w", p, err)
 			}
 		}
 

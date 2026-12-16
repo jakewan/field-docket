@@ -111,8 +111,11 @@ const (
 // leave that docket unexamined.
 func (t storeTarget) notAStoreError(cause error, refusing string) error {
 	note := ""
+	if t.permErr != nil {
+		note = fmt.Sprintf(" Its permissions could not all be checked (%v).", t.permErr)
+	}
 	if len(t.issues) > 0 {
-		note = " Its files are also reachable by more than their owner: " + store.DescribeIssues(t.issues) +
+		note += " Its files are also reachable by more than their owner: " + store.DescribeIssues(t.issues) +
 			"; field-docket creates a store 0600 and never loosens a mode, so a looser one traces to something " +
 			"outside it, and if this path is where your docket was, something outside field-docket replaced or " +
 			"altered this file."
@@ -186,7 +189,10 @@ type storeTarget struct {
 
 	// issues are the store files reachable beyond their owner, whether or not
 	// the operator has exempted them, so a not-a-store refusal can report them.
-	issues []store.PermissionIssue
+	// permErr is why that inspection stopped short, where it did and the
+	// header had already refused the file.
+	issues  []store.PermissionIssue
+	permErr error
 }
 
 // refusal is why the store must not be opened, or nil when it may be.
@@ -320,9 +326,16 @@ func resolveStore(ctx context.Context, flags storeFlags) (storeTarget, error) {
 		}
 	}
 
+	// A file the header refuses is not served whatever its modes are, so an
+	// inspection that stops short changes nothing about it and is reported
+	// with it. For any other file it leaves the modes unknown, which is no
+	// basis to serve it.
 	issues, err := store.CheckPermissions(target.path)
 	if err != nil {
-		return storeTarget{}, err
+		if target.notAStore == nil {
+			return storeTarget{}, err
+		}
+		target.permErr = err
 	}
 	target.issues = issues
 	// The exemption says a store's loose modes are acceptable, which is no
