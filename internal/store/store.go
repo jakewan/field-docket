@@ -65,7 +65,7 @@ func isBusy(err error) bool {
 // through unchanged.
 func notAStoreIfNotADatabase(err error) error {
 	if serr, ok := errors.AsType[*sqlite.Error](err); ok && serr.Code() == sqliteNotADB {
-		return fmt.Errorf("%w: it is not an SQLite database (%w)", ErrNotAStore, err)
+		return notADatabase(err)
 	}
 	return err
 }

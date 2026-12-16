@@ -773,7 +773,7 @@ func TestServeRefusesAnotherProgramsDatabase(t *testing.T) {
 		t.Fatalf("close foreign database: %v", cerr)
 	}
 
-	st, refusal, err := openServed(context.Background(), path)
+	st, refusal, err := openServed(context.Background(), storeTarget{path: path, source: sourceFlag})
 	if err != nil {
 		t.Fatalf("openServed failed instead of refusing: %v", err)
 	}
@@ -786,7 +786,7 @@ func TestServeRefusesAnotherProgramsDatabase(t *testing.T) {
 	if refusal == nil {
 		t.Fatal("openServed gave no refusal")
 	}
-	for _, want := range []string{path, "not a field-docket store", "--store", "no schema or application ID"} {
+	for _, want := range []string{path, "named by --store", "not a field-docket store", "--store", "no schema or application ID"} {
 		if !strings.Contains(refusal.Error(), want) {
 			t.Errorf("refusal does not mention %q: %v", want, refusal)
 		}
@@ -803,7 +803,7 @@ func TestServeRefusesAnotherProgramsDatabase(t *testing.T) {
 func TestServeOpensAStore(t *testing.T) {
 	isolate(t)
 	path := filepath.Join(t.TempDir(), "store.db")
-	st, refusal, err := openServed(context.Background(), path)
+	st, refusal, err := openServed(context.Background(), storeTarget{path: path, source: sourceFlag})
 	if err != nil || refusal != nil || st == nil {
 		t.Fatalf("openServed = (%v, %v, %v), want an open store", st, refusal, err)
 	}
@@ -823,7 +823,7 @@ func TestServeRefusesAFileThatIsNotADatabase(t *testing.T) {
 		t.Fatalf("write text file: %v", err)
 	}
 
-	st, refusal, err := openServed(context.Background(), path)
+	st, refusal, err := openServed(context.Background(), storeTarget{path: path, source: sourceFlag})
 	if err != nil {
 		t.Fatalf("openServed failed instead of refusing: %v", err)
 	}

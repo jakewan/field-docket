@@ -186,9 +186,10 @@ func migrate(ctx context.Context, db *sql.DB, existing bool) (err error) {
 	return nil
 }
 
-// ErrNotAStore reports a file that is not a field-docket store: an empty
+// ErrNotAStore reports a path that holds no field-docket store: an empty
 // file left by an interrupted first open, a database another program keeps,
-// or a file that is not an SQLite database at all.
+// a file that is not an SQLite database at all, or a path that is not a
+// regular file.
 var ErrNotAStore = errors.New("not a field-docket store")
 
 // admit reads the database's schema version and application ID and decides
@@ -238,7 +239,7 @@ func identify(ctx context.Context, tx *sql.Tx, version, appID int) error {
 	case appID == applicationID:
 		return nil
 	case appID != 0:
-		return fmt.Errorf("%w: it belongs to another program (application ID %#x)", ErrNotAStore, appID)
+		return foreignApplicationID(int64(appID))
 	case version == 0:
 		return fmt.Errorf("%w: it has no field-docket schema", ErrNotAStore)
 	case version < 0:
