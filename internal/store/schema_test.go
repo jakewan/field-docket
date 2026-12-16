@@ -176,7 +176,7 @@ func versionOneStoreAt(t *testing.T, path string, rows int) {
 		t.Fatalf("close store file: %v", cerr)
 	}
 
-	db, err := sql.Open("sqlite", dsn(path, true))
+	db, err := sql.Open("sqlite", dsn(path, true, false))
 	if err != nil {
 		t.Fatalf("open raw handle: %v", err)
 	}
@@ -346,7 +346,7 @@ func TestOpenRefusesAStoreFromANewerBinary(t *testing.T) {
 
 	// Stand in for a store written by a future binary.
 	future := schemaVersion + 1
-	db, err := sql.Open("sqlite", dsn(path, true))
+	db, err := sql.Open("sqlite", dsn(path, true, false))
 	if err != nil {
 		t.Fatalf("open raw handle: %v", err)
 	}

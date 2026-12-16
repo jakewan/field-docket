@@ -21,9 +21,10 @@ import (
 // Config is the validated server configuration.
 type Config struct {
 	// Store is the path to the SQLite store, with a leading ~ expanded, or ""
-	// when the config omits it. An empty Store means "use the default
-	// location"; resolving that default belongs to the composition root, so
-	// config stays ignorant of the store package.
+	// when the config omits it. An empty Store means only that the config names
+	// no store; which store is opened — a --store flag, or the default location
+	// — is decided by the composition root, so config stays ignorant of the
+	// store package.
 	Store string
 
 	// AllowUnsafePermissions lists store paths, each with a leading ~ expanded,
@@ -36,6 +37,14 @@ type Config struct {
 	// later. Matching a path the operator named is a decision they made about
 	// that store.
 	AllowUnsafePermissions []string
+
+	// Path is the config file consulted, whether or not one was there, and
+	// Found says whether one was read. A caller explaining the store it opened
+	// needs both: a client whose XDG_CONFIG_HOME differs from the operator's
+	// shell consults a different file from the one the operator is reading, and
+	// only the consulted path shows that.
+	Path  string
+	Found bool
 }
 
 // file mirrors the on-disk YAML shape. It is unexported and separate from Config
@@ -67,7 +76,7 @@ func Load(_ context.Context, override string) (*Config, error) {
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			if !named {
-				return &Config{}, nil
+				return &Config{Path: path}, nil
 			}
 			return nil, fmt.Errorf("config %s does not exist; omit --config and $FIELD_DOCKET_CONFIG to start on defaults: %w", path, err)
 		}
@@ -86,7 +95,7 @@ func Load(_ context.Context, override string) (*Config, error) {
 	// resolved path.
 	var store string
 	if trimmed := strings.TrimSpace(f.Store); trimmed != "" {
-		store, err = expandTilde(trimmed, "store path")
+		store, err = ExpandTilde(trimmed, "store path")
 		if err != nil {
 			return nil, err
 		}
@@ -102,14 +111,14 @@ func Load(_ context.Context, override string) (*Config, error) {
 		if trimmed == "" {
 			continue
 		}
-		expanded, xerr := expandTilde(trimmed, "allow_unsafe_permissions entry")
+		expanded, xerr := ExpandTilde(trimmed, "allow_unsafe_permissions entry")
 		if xerr != nil {
 			return nil, xerr
 		}
 		allowed = append(allowed, expanded)
 	}
 
-	return &Config{Store: store, AllowUnsafePermissions: allowed}, nil
+	return &Config{Store: store, AllowUnsafePermissions: allowed, Path: path, Found: true}, nil
 }
 
 // configPath resolves the config file path: the trimmed override, then a
@@ -127,11 +136,11 @@ func Load(_ context.Context, override string) (*Config, error) {
 // documented one on every platform and stays isolable with t.Setenv.
 func configPath(override string) (path string, named bool, err error) {
 	if p := strings.TrimSpace(override); p != "" {
-		expanded, xerr := expandTilde(p, "--config path")
+		expanded, xerr := ExpandTilde(p, "--config path")
 		return expanded, true, xerr
 	}
 	if p := strings.TrimSpace(os.Getenv("FIELD_DOCKET_CONFIG")); p != "" {
-		expanded, xerr := expandTilde(p, "FIELD_DOCKET_CONFIG path")
+		expanded, xerr := ExpandTilde(p, "FIELD_DOCKET_CONFIG path")
 		return expanded, true, xerr
 	}
 	base := os.Getenv("XDG_CONFIG_HOME")
@@ -145,10 +154,14 @@ func configPath(override string) (path string, named bool, err error) {
 	return filepath.Join(base, "field-docket", "config.yml"), false, nil
 }
 
-// expandTilde rewrites a leading ~ or ~/ to the user's home directory. Paths
+// ExpandTilde rewrites a leading ~ or ~/ to the user's home directory. Paths
 // without a leading ~ are returned unchanged. field names what is being expanded
 // so a failure points at the offending input.
-func expandTilde(path, field string) (string, error) {
+//
+// It is exported for the composition root, which expands the --store flag the
+// same way: an MCP client starts the server without a shell, so nothing else
+// expands a ~ written into a client's server registration.
+func ExpandTilde(path, field string) (string, error) {
 	if path != "~" && !strings.HasPrefix(path, "~/") {
 		return path, nil
 	}

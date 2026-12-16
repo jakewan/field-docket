@@ -18,7 +18,7 @@ import (
 // corpus they had reason to doubt.
 func TestUnsafeStoreErrorTellsTheOperatorWhatToDo(t *testing.T) {
 	path := "/state/field-docket/field-docket.db"
-	err := UnsafeStoreError([]PermissionIssue{
+	err := UnsafeStoreError(path, []PermissionIssue{
 		{Path: path, Mode: 0o644},
 		{Path: path + "-wal", Mode: 0o640},
 	})
@@ -31,6 +31,10 @@ func TestUnsafeStoreErrorTellsTheOperatorWhatToDo(t *testing.T) {
 		{"chmod 0600 " + path + " " + path + "-wal", "repairs every file in one command"},
 		{"modified", "says the record itself may have been altered, not merely read"},
 		{"copy the database", "offers a way to copy the docket without opening it"},
+		// The snapshot is offered by store path, because the store a server
+		// refused may have been chosen by --store, and a snapshot run without it
+		// would copy whatever its own config or the default names instead.
+		{"field-docket snapshot --store " + path + " <destination>", "snapshots this docket, however it was chosen"},
 		{"allow_unsafe_permissions", "names the way to proceed deliberately"},
 	} {
 		if !strings.Contains(err.Error(), want.fragment) {
@@ -54,7 +58,7 @@ func TestUnsafeStoreErrorRendersOneRunnableRepair(t *testing.T) {
 		{Path: path + "-wal", Mode: 0o644},
 		{Path: path + "-shm", Mode: 0o640},
 	}
-	msg := UnsafeStoreError(issues).Error()
+	msg := UnsafeStoreError(path, issues).Error()
 
 	if n := strings.Count(msg, "chmod"); n != 1 {
 		t.Errorf("message names chmod %d times, want one command covering every file:\n%s", n, msg)
@@ -76,7 +80,7 @@ func TestUnsafeStoreErrorRendersOneRunnableRepair(t *testing.T) {
 func TestUnsafeStoreErrorDoesNotSuggestChmodOnASymlink(t *testing.T) {
 	path := "/state/field-docket/field-docket.db"
 	link := path + "-wal"
-	msg := UnsafeStoreError([]PermissionIssue{{Path: path, Mode: 0o644}, {Path: link, Symlink: true}}).Error()
+	msg := UnsafeStoreError(path, []PermissionIssue{{Path: path, Mode: 0o644}, {Path: link, Symlink: true}}).Error()
 
 	// Asserted against the repair command rather than the whole message: the
 	// prose does mention chmod, to explain why it is the wrong tool here.

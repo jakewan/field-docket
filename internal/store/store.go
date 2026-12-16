@@ -48,10 +48,26 @@ const (
 	initBackoff  = 25 * time.Millisecond
 )
 
+// sqliteNotADB is SQLITE_NOTADB, declared here for the same reason as
+// sqliteBusy.
+const sqliteNotADB = 26
+
 // isBusy reports whether err is SQLite's "database is locked".
 func isBusy(err error) bool {
 	serr, ok := errors.AsType[*sqlite.Error](err)
 	return ok && serr.Code() == sqliteBusy
+}
+
+// notAStoreIfNotADatabase reports a file SQLite cannot read as a database as
+// ErrNotAStore, so a store path naming one is refused like another program's
+// database rather than failing as though a store were broken. The original
+// error stays in the chain, with anything joined to it. Any other error passes
+// through unchanged.
+func notAStoreIfNotADatabase(err error) error {
+	if serr, ok := errors.AsType[*sqlite.Error](err); ok && serr.Code() == sqliteNotADB {
+		return fmt.Errorf("%w: it is not an SQLite database (%w)", ErrNotAStore, err)
+	}
+	return err
 }
 
 // timeLayout is the stored timestamp format: fixed width, always UTC.
@@ -207,20 +223,58 @@ func WithClock(now func() time.Time) Option {
 // silently.
 //
 // writable selects the one asymmetric parameter, _txlock. See Open.
-func dsn(path string, writable bool) string {
-	params := []string{
-		"_pragma=busy_timeout(5000)",
-		"_pragma=journal_mode(WAL)",
+//
+// existing is for OpenExisting, whose path may hold something that is not a
+// store, so it must not change the file before the schema check refuses it. It
+// adds SQLite's mode=rw, which opens read-write without the create the driver
+// otherwise asks for, so a file that vanishes between OpenExisting's check and
+// the open fails to open rather than coming back as a new store. And it leaves
+// out journal_mode: a real store is already in WAL mode, which SQLite records
+// in the file, while setting it would write a header into an empty file and
+// switch another program's database to WAL.
+func dsn(path string, writable, existing bool) string {
+	params := []string{"_pragma=busy_timeout(5000)"}
+	if !existing {
+		params = append(params, "_pragma=journal_mode(WAL)")
+	}
+	params = append(params,
 		// The standard WAL pairing. Crash-safe against process death; the
 		// residual exposure is losing the most recently committed transactions
 		// on a power cut, which is accepted because an fsync per observation
 		// buys little for a local evidence log.
 		"_pragma=synchronous(NORMAL)",
-	}
+	)
 	if writable {
 		params = append(params, "_txlock=immediate")
 	}
-	return "file:" + path + "?" + strings.Join(params, "&")
+	if existing {
+		params = append(params, "mode=rw")
+	}
+	return "file:" + uriPath(path) + "?" + strings.Join(params, "&")
+}
+
+// uriPath escapes path for the path component of a SQLite "file:" URI.
+//
+// Everything else that touches the store — the permission check, file creation,
+// the startup report — acts on the path as written, so the URI must name that
+// same file. SQLite decodes %HH escapes in a URI's path, ends the path at ? or #
+// (https://sqlite.org/uri.html), reads a leading // as an authority, and reads
+// the bare name :memory: as an in-memory database; the driver also splits the
+// DSN at its first ? to find its own parameters. Left unescaped, any of those
+// would open something other than the file checked, and the observations
+// would go there instead.
+func uriPath(path string) string {
+	escaped := strings.NewReplacer("%", "%25", "?", "%3F", "#", "%23").Replace(path)
+	if strings.HasPrefix(escaped, "//") {
+		escaped = "/%2F" + escaped[2:]
+	}
+	// SQLite reads this exact name as its private in-memory database rather
+	// than a file; spelled as a path into the working directory, it names the
+	// file Open created.
+	if escaped == ":memory:" {
+		escaped = "./:memory:"
+	}
+	return escaped
 }
 
 // Open connects to the store at path, creating and migrating it if needed.
@@ -242,24 +296,43 @@ func dsn(path string, writable bool) string {
 // actively harmful: any read transaction would then issue BEGIN IMMEDIATE, take
 // a write lock, and serialise reviews against records — the opposite of what
 // WAL is here to provide.
-func Open(ctx context.Context, path string, opts ...Option) (s *Store, err error) {
-	if err = os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, fmt.Errorf("creating store directory: %w", err)
-	}
+func Open(ctx context.Context, path string, opts ...Option) (*Store, error) {
+	return open(ctx, path, false, opts)
+}
 
-	// Create the file with restrictive permissions before the driver can.
-	// SQLite stamps the -wal and -shm sidecars with the main file's mode when it
-	// creates them, during the first WAL-mode open — earlier than any chmod
-	// could run. Observations can carry project detail, so the mode has to be
-	// right at creation rather than corrected afterwards.
-	f, ferr := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	switch {
-	case ferr == nil:
-		if cerr := f.Close(); cerr != nil {
-			return nil, fmt.Errorf("closing newly created store file: %w", cerr)
+// OpenExisting connects to a store that already exists at path, creating
+// nothing: no directory, no file, and no schema. It is for reading a store
+// that must not be made up on the spot — a snapshot source, whose copy replaces
+// its destination — so a path holding no store, or a file whose schema was
+// never created, is refused. A store written by an older binary is still
+// migrated, as Open would migrate it.
+func OpenExisting(ctx context.Context, path string, opts ...Option) (*Store, error) {
+	return open(ctx, path, true, opts)
+}
+
+func open(ctx context.Context, path string, existing bool, opts []Option) (s *Store, err error) {
+	if existing {
+		if _, serr := os.Stat(path); serr != nil {
+			if errors.Is(serr, os.ErrNotExist) {
+				return nil, fmt.Errorf("no store exists at %s", path)
+			}
+			return nil, fmt.Errorf("checking store %s: %w", path, serr)
 		}
-	case !errors.Is(ferr, os.ErrExist):
-		return nil, fmt.Errorf("creating store file: %w", ferr)
+	} else {
+		created, cerr := createStoreFile(path)
+		if cerr != nil {
+			return nil, cerr
+		}
+		// A file this open did not create may be another program's database.
+		// It is admitted through a connection that changes nothing before the
+		// store's own handles connect, because their DSN switches the file
+		// into WAL mode on connecting — a lasting change to someone else's
+		// file, made before migrate could refuse it.
+		if !created {
+			if perr := probe(ctx, path); perr != nil {
+				return nil, fmt.Errorf("opening %s: %w", path, notAStoreIfNotADatabase(perr))
+			}
+		}
 	}
 
 	st := &Store{now: time.Now}
@@ -276,7 +349,7 @@ func Open(ctx context.Context, path string, opts ...Option) (s *Store, err error
 		}
 	}()
 
-	writeDB, werr := sql.Open("sqlite", dsn(path, true))
+	writeDB, werr := sql.Open("sqlite", dsn(path, true, existing))
 	if werr != nil {
 		return nil, fmt.Errorf("opening store for writing: %w", werr)
 	}
@@ -286,17 +359,77 @@ func Open(ctx context.Context, path string, opts ...Option) (s *Store, err error
 	// cross-process contention, which is what it is good at.
 	writeDB.SetMaxOpenConns(1)
 
-	readDB, rerr := sql.Open("sqlite", dsn(path, false))
+	readDB, rerr := sql.Open("sqlite", dsn(path, false, existing))
 	if rerr != nil {
 		return nil, fmt.Errorf("opening store for reading: %w", rerr)
 	}
 	st.readDB = readDB
 
-	if ierr := initialize(ctx, writeDB); ierr != nil {
+	if ierr := initialize(ctx, writeDB, existing); ierr != nil {
+		// A refusal names the path, since the operator has to find the file
+		// that is not a store; on the creating path that is a file replaced
+		// after the probe.
+		ierr = notAStoreIfNotADatabase(ierr)
+		if existing || errors.Is(ierr, ErrNotAStore) {
+			return nil, fmt.Errorf("opening %s: %w", path, ierr)
+		}
 		return nil, ierr
 	}
 
 	return st, nil
+}
+
+// createStoreFile makes the store's directory and an empty store file, leaving
+// an existing file alone.
+//
+// The file is created with restrictive permissions before the driver can.
+// SQLite stamps the -wal and -shm sidecars with the main file's mode when it
+// creates them, during the first WAL-mode open — earlier than any chmod could
+// run. Observations can carry project detail, so the mode has to be right at
+// creation rather than corrected afterwards.
+//
+// created reports whether this call made the file, as opposed to finding one.
+func createStoreFile(path string) (created bool, err error) {
+	if merr := os.MkdirAll(filepath.Dir(path), 0o700); merr != nil {
+		return false, fmt.Errorf("creating store directory: %w", merr)
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	switch {
+	case err == nil:
+		if cerr := f.Close(); cerr != nil {
+			return false, fmt.Errorf("closing newly created store file: %w", cerr)
+		}
+		return true, nil
+	case !errors.Is(err, os.ErrExist):
+		return false, fmt.Errorf("creating store file: %w", err)
+	}
+	return false, nil
+}
+
+// probe admits the database at path as Open would, through a connection that
+// creates nothing and sets no journal mode, inside a read-only transaction, so
+// a database refused here is left exactly as it was found.
+func probe(ctx context.Context, path string) (err error) {
+	db, err := sql.Open("sqlite", dsn(path, false, true))
+	if err != nil {
+		return fmt.Errorf("opening for inspection: %w", err)
+	}
+	defer func() {
+		if cerr := db.Close(); cerr != nil {
+			err = errors.Join(err, fmt.Errorf("closing inspection: %w", cerr))
+		}
+	}()
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return fmt.Errorf("beginning inspection: %w", err)
+	}
+	defer func() {
+		if rerr := tx.Rollback(); rerr != nil && !errors.Is(rerr, sql.ErrTxDone) {
+			err = errors.Join(err, fmt.Errorf("ending inspection: %w", rerr))
+		}
+	}()
+	_, _, err = admit(ctx, tx, false)
+	return err
 }
 
 // initialize establishes the connection and brings the schema up to date,
@@ -320,7 +453,7 @@ func Open(ctx context.Context, path string, opts ...Option) (s *Store, err error
 // the busy_timeout window. It fails only under repetition, though — a single run
 // passes with the retry gone — so do not read one green run as showing this is
 // dead code.
-func initialize(ctx context.Context, writeDB *sql.DB) error {
+func initialize(ctx context.Context, writeDB *sql.DB, existing bool) error {
 	var err error
 	for attempt := range initAttempts {
 		if attempt > 0 {
@@ -337,7 +470,7 @@ func initialize(ctx context.Context, writeDB *sql.DB) error {
 			}
 			return fmt.Errorf("connecting to store: %w", err)
 		}
-		if err = migrate(ctx, writeDB); err != nil {
+		if err = migrate(ctx, writeDB, existing); err != nil {
 			if isBusy(err) {
 				continue
 			}
@@ -641,6 +774,15 @@ func (s *Store) Snapshot(ctx context.Context, dest string) (err error) {
 		return fmt.Errorf("writing snapshot: %w", verr)
 	}
 
+	// The copy is checked, not only the source, because the two are read on
+	// different connections: the read handle opens the path afresh when the
+	// copy runs, so a source replaced since the store was opened — a
+	// re-pointed directory link, say — is what VACUUM INTO copies. Checking
+	// the bytes about to replace dest covers that window whatever opened it.
+	if cerr := checkCopy(ctx, tmpPath); cerr != nil {
+		return cerr
+	}
+
 	// The mode is not inherited from the source: VACUUM INTO opens its
 	// destination as a main database, which SQLite creates at its own default
 	// rather than at the source's mode — unlike the -wal/-shm sidecars, which do
@@ -653,6 +795,36 @@ func (s *Store) Snapshot(ctx context.Context, dest string) (err error) {
 	}
 	if rerr := os.Rename(tmpPath, dest); rerr != nil {
 		return fmt.Errorf("moving snapshot into place: %w", rerr)
+	}
+	return nil
+}
+
+// checkCopy refuses a snapshot copy that is not a docket, before it can
+// replace the destination.
+//
+// The application ID is all it needs: opening the source stamps an unmarked
+// store once its schema shows it to be one, and VACUUM INTO carries the
+// header's application ID into the copy, so the copy of a store always has it.
+//
+// The copy is opened immutable and read-only: it is a file this process has
+// just written and nothing else holds, so SQLite needs no locks and creates no
+// sidecars beside it in the staging directory.
+func checkCopy(ctx context.Context, path string) (err error) {
+	db, err := sql.Open("sqlite", "file:"+uriPath(path)+"?mode=ro&immutable=1")
+	if err != nil {
+		return fmt.Errorf("opening snapshot copy: %w", err)
+	}
+	defer func() {
+		if cerr := db.Close(); cerr != nil {
+			err = errors.Join(err, fmt.Errorf("closing snapshot copy: %w", cerr))
+		}
+	}()
+	var appID int
+	if serr := db.QueryRowContext(ctx, `PRAGMA application_id`).Scan(&appID); serr != nil {
+		return fmt.Errorf("reading snapshot copy's application ID: %w", serr)
+	}
+	if appID != applicationID {
+		return fmt.Errorf("checking snapshot copy, which is %w; the source changed after it was opened, and the destination was left as it was", ErrNotAStore)
 	}
 	return nil
 }

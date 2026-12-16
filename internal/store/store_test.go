@@ -257,6 +257,74 @@ func TestSnapshotLeavesNoTemporaryBehind(t *testing.T) {
 	}
 }
 
+// TestOpenUsesTheFileItWasGiven covers store paths holding characters a SQLite
+// "file:" URI gives meaning to. The permission check, the startup report and
+// the file creation all act on the path as written, so if SQLite decoded it to
+// another name the observations would land in a file none of them looked at.
+func TestOpenUsesTheFileItWasGiven(t *testing.T) {
+	for _, name := range []string{
+		"team%20one.db", // decoded, %20 would name "team one.db"
+		"what?.db",      // a ? would end the path and start the query
+		"hash#1.db",     // a # would end the path and start a fragment
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, name)
+			closedStoreAt(t, path)
+
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatalf("read store directory: %v", err)
+			}
+			var names []string
+			for _, e := range entries {
+				names = append(names, e.Name())
+			}
+			if !slices.Equal(names, []string{name}) {
+				t.Errorf("store directory holds %v, want only %q", names, name)
+			}
+
+			page, err := openAt(t, path).List(context.Background(), Filter{})
+			if err != nil {
+				t.Fatalf("list: %v", err)
+			}
+			if page.Total != 1 {
+				t.Errorf("reopening %s finds %d observations, want the 1 recorded there", name, page.Total)
+			}
+		})
+	}
+}
+
+// TestOpenUsesAFileNamedLikeSQLitesMemoryDatabase covers the one relative name
+// SQLite reserves: ":memory:" is its private in-memory database, so a store
+// named that would take records that vanish on close, while the file created
+// and reported beside it stayed empty.
+func TestOpenUsesAFileNamedLikeSQLitesMemoryDatabase(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	closedStoreAt(t, ":memory:")
+
+	if _, err := os.Stat(filepath.Join(dir, ":memory:")); err != nil {
+		t.Fatalf("no file named :memory: was created: %v", err)
+	}
+	page, err := openAt(t, ":memory:").List(context.Background(), Filter{})
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if page.Total != 1 {
+		t.Errorf("reopening :memory: finds %d observations, want the 1 recorded there", page.Total)
+	}
+}
+
+// TestURIPathKeepsALeadingDoubleSlashAPath covers the one case the spec above
+// cannot reach through a temporary directory: a path beginning with //, which a
+// URI would read as naming a host rather than a file.
+func TestURIPathKeepsALeadingDoubleSlashAPath(t *testing.T) {
+	if got, want := uriPath("//data/field-docket.db"), "/%2Fdata/field-docket.db"; got != want {
+		t.Errorf("uriPath(//data/field-docket.db) = %q, want %q", got, want)
+	}
+}
+
 func TestSnapshotProducesAnOpenableCopy(t *testing.T) {
 	st := newStore(t)
 	ctx := context.Background()
