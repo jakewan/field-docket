@@ -361,6 +361,9 @@ func TestSnapshotSaysWhatTheSourceIs(t *testing.T) {
 		wantWarning bool
 	}{
 		{name: "a text file", make: longTextFile, refusal: "snapshot will not copy"},
+		// SQLite meets a directory as a file it cannot open, which says nothing
+		// of what is at the path; only the header check calls it not a store.
+		{name: "a directory", make: directory, refusal: "not a regular file"},
 		{name: "another program's unmarked database", make: unmarkedForeignDB, refusal: "not a field-docket store"},
 		{name: "an empty file", make: emptyFile, refusal: "not a field-docket store"},
 		{name: "a store", make: seedStore, wantWarning: true},
