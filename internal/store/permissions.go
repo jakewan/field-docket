@@ -42,7 +42,12 @@ func (p PermissionIssue) String() string {
 // repairing the modes and deciding the corpus is sound are different judgments:
 // the chmod, and the snapshot that captures the store as it stands for
 // examination first.
-func UnsafeStoreError(issues []PermissionIssue) error {
+//
+// storePath is the database the issues belong to. The snapshot is offered by
+// that path because the operator may have chosen the store with --store, and a
+// snapshot run without it would copy whichever store its own config or the
+// default names — a different docket, with nothing saying so.
+func UnsafeStoreError(storePath string, issues []PermissionIssue) error {
 	var b strings.Builder
 	b.WriteString("this docket is not being served because ")
 	if len(issues) == 1 {
@@ -95,10 +100,10 @@ func UnsafeStoreError(issues []PermissionIssue) error {
 	// one opens the store, which creates its -wal/-shm sidecars beside it, and
 	// on a docket written by an older build would bring the schema forward. An
 	// operator wanting an unaltered image should copy the files first.
-	b.WriteString("To copy the docket before touching it, copy the database and any " +
-		"-wal/-shm files beside it; `field-docket snapshot <path>` also works, but it opens " +
-		"the docket to do so. To keep using this docket as it is, list its path under " +
-		"allow_unsafe_permissions in the config file.")
+	fmt.Fprintf(&b, "To copy the docket before touching it, copy the database and any "+
+		"-wal/-shm files beside it; `field-docket snapshot --store %s <destination>` also works, "+
+		"but it opens the docket to do so. To keep using this docket as it is, list its path under "+
+		"allow_unsafe_permissions in the config file.", shellQuote(storePath))
 
 	return errors.New(b.String())
 }

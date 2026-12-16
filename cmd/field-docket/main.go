@@ -229,7 +229,7 @@ func resolveStore(ctx context.Context, flags storeFlags) (storeTarget, error) {
 		return storeTarget{}, err
 	}
 	if !exempt {
-		target.unusable = store.UnsafeStoreError(issues)
+		target.unusable = store.UnsafeStoreError(displayPath(target.path), issues)
 	}
 	return target, nil
 }
