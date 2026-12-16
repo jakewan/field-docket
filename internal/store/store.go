@@ -294,10 +294,6 @@ func OpenExisting(ctx context.Context, path string, opts ...Option) (*Store, err
 	return open(ctx, path, true, opts)
 }
 
-// errNotAStore reports a database whose schema was never created: an empty
-// file left by an interrupted first open, or a database something else wrote.
-var errNotAStore = errors.New("not a field-docket store: its schema was never created")
-
 func open(ctx context.Context, path string, existing bool, opts []Option) (s *Store, err error) {
 	if existing {
 		if _, serr := os.Stat(path); serr != nil {
@@ -744,6 +740,10 @@ func (s *Store) Snapshot(ctx context.Context, dest string) (err error) {
 // checkCopy refuses a snapshot copy that is not a docket, before it can
 // replace the destination.
 //
+// The application ID is all it needs: opening the source stamps an unmarked
+// store once its schema shows it to be one, and VACUUM INTO carries the
+// header's application ID into the copy, so the copy of a store always has it.
+//
 // The copy is opened immutable and read-only: it is a file this process has
 // just written and nothing else holds, so SQLite needs no locks and creates no
 // sidecars beside it in the staging directory.
@@ -757,15 +757,11 @@ func checkCopy(ctx context.Context, path string) (err error) {
 			err = errors.Join(err, fmt.Errorf("closing snapshot copy: %w", cerr))
 		}
 	}()
-	var version int
-	if verr := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); verr != nil {
-		return fmt.Errorf("reading snapshot copy's schema version: %w", verr)
+	var appID int
+	if serr := db.QueryRowContext(ctx, `PRAGMA application_id`).Scan(&appID); serr != nil {
+		return fmt.Errorf("reading snapshot copy's application ID: %w", serr)
 	}
-	has, herr := holdsObservations(ctx, db)
-	if herr != nil {
-		return fmt.Errorf("checking snapshot copy: %w", herr)
-	}
-	if version == 0 || !has {
+	if appID != applicationID {
 		return fmt.Errorf("checking snapshot copy, which is %w; the source changed after it was opened, and the destination was left as it was", errNotAStore)
 	}
 	return nil

@@ -85,7 +85,7 @@ To go on using a docket as it is, list its path under `allow_unsafe_permissions`
 
 ## Storage
 
-SQLite in WAL mode, by default at `$XDG_STATE_HOME/field-docket/field-docket.db` (falling back to `~/.local/state`). [Choosing the store](#choosing-the-store) covers putting it elsewhere.
+SQLite in WAL mode, by default at `$XDG_STATE_HOME/field-docket/field-docket.db` (falling back to `~/.local/state`). The database carries SQLite's application ID `0x46444B54` (ASCII `FDKT`), which `file` reports as `application id 1178880852`, telling it apart from other SQLite databases. [Choosing the store](#choosing-the-store) covers putting it elsewhere.
 
 WAL is what allows several agent sessions on one machine to read and write the same store concurrently. It relies on shared memory, so the store must live on a local filesystem — placing it on NFS, SMB, or a sync-service folder will corrupt it.
 
@@ -141,7 +141,7 @@ The code still compiles and runs on Windows, so `go install` works and the permi
 
 ## Backups
 
-`field-docket snapshot <path>` writes a consistent single-file copy of the store, suitable for backup. It finds the store the way the server does and takes the same `--config`, `--store` and `--require-store` flags. It refuses a path where no store exists, and a file that holds none (such as an empty one), rather than making an empty store there and copying that over the destination. That catches a mistyped path only until something opens it: once a server has started on the same typo, a store exists there and is snapshotted like any other.
+`field-docket snapshot <path>` writes a consistent single-file copy of the store, suitable for backup. It finds the store the way the server does and takes the same `--config`, `--store` and `--require-store` flags. It refuses a path where no store exists, and a file that holds none — an empty file, or another program's database — rather than changing it or copying it over the destination. A store is recognized by the application ID field-docket writes into its header or, for a store written before field-docket did, by its schema. That catches a mistyped path only until something opens it: once a server has started on the same typo, a store exists there and is snapshotted like any other.
 
 Use it rather than copying the database file directly: a file copy of a live WAL database can capture a mid-transaction state that will not open.
 

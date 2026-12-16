@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
@@ -690,31 +691,66 @@ func TestSnapshotRefusesAMissingSource(t *testing.T) {
 	}
 }
 
-// TestSnapshotRefusesAnEmptySource covers a file that exists but holds no
-// store — what an interrupted first open, or a touch, leaves behind. It passes
-// the existence check, so only the open can refuse it, and an open that made
-// it into a store would copy an empty docket over the previous backup.
-func TestSnapshotRefusesAnEmptySource(t *testing.T) {
-	isolate(t)
-	source := filepath.Join(t.TempDir(), "empty.db")
-	if err := os.WriteFile(source, nil, 0o600); err != nil {
-		t.Fatalf("create empty source: %v", err)
-	}
-	dest := filepath.Join(t.TempDir(), "backup.db")
-	previous := []byte("the previous good backup")
-	if err := os.WriteFile(dest, previous, 0o600); err != nil {
-		t.Fatalf("seed destination: %v", err)
+// TestSnapshotRefusesASourceThatIsNotAStore covers a file at the source path
+// that exists but holds no store. It passes the existence check, so only the
+// open can refuse it, and an open that accepted it would copy it — or an empty
+// docket made of it — over the previous backup, after migrating it in place.
+func TestSnapshotRefusesASourceThatIsNotAStore(t *testing.T) {
+	tests := []struct {
+		name string
+		// stmts write the source; none means an empty file, what an
+		// interrupted first open or a touch leaves behind.
+		stmts []string
+	}{
+		{name: "an empty file"},
+		{name: "another program's observation table", stmts: []string{
+			"CREATE TABLE observation (station TEXT, temperature REAL)",
+			"INSERT INTO observation VALUES ('north', 4.5)",
+			"PRAGMA user_version = 1",
+		}},
 	}
 
-	err := runSnapshot(context.Background(), []string{"--store", source, dest})
-	if err == nil || !strings.Contains(err.Error(), "not a field-docket store") {
-		t.Fatalf("snapshot = %v, want a refusal saying the source is not a store", err)
-	}
-	got, rerr := os.ReadFile(dest)
-	if rerr != nil {
-		t.Fatalf("read destination: %v", rerr)
-	}
-	if string(got) != string(previous) {
-		t.Error("the previous backup was replaced")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			isolate(t)
+			source := filepath.Join(t.TempDir(), "source.db")
+			if err := os.WriteFile(source, nil, 0o600); err != nil {
+				t.Fatalf("create source: %v", err)
+			}
+			if len(tt.stmts) > 0 {
+				db, err := sql.Open("sqlite", source)
+				if err != nil {
+					t.Fatalf("open source: %v", err)
+				}
+				for _, stmt := range tt.stmts {
+					if _, eerr := db.ExecContext(context.Background(), stmt); eerr != nil {
+						t.Fatalf("%s: %v", stmt, eerr)
+					}
+				}
+				if cerr := db.Close(); cerr != nil {
+					t.Fatalf("close source: %v", cerr)
+				}
+			}
+			before, err := os.ReadFile(source)
+			if err != nil {
+				t.Fatalf("read source: %v", err)
+			}
+			dest := filepath.Join(t.TempDir(), "backup.db")
+			previous := []byte("the previous good backup")
+			if werr := os.WriteFile(dest, previous, 0o600); werr != nil {
+				t.Fatalf("seed destination: %v", werr)
+			}
+
+			serr := runSnapshot(context.Background(), []string{"--store", source, dest})
+			if serr == nil || !strings.Contains(serr.Error(), "not a field-docket store") {
+				t.Fatalf("snapshot = %v, want a refusal saying the source is not a store", serr)
+			}
+			if got, rerr := os.ReadFile(dest); rerr != nil || string(got) != string(previous) {
+				t.Errorf("the previous backup was replaced (read error %v)", rerr)
+			}
+			if after, rerr := os.ReadFile(source); rerr != nil || string(after) != string(before) {
+				t.Errorf("the source was changed (read error %v)", rerr)
+			}
+		})
 	}
 }

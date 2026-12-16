@@ -5,11 +5,19 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 )
 
 // schemaVersion is the version the migration ladder brings a store up to. It is
 // recorded in SQLite's user_version header field.
 const schemaVersion = 2
+
+// applicationID marks a database file as a field-docket store, in the header
+// field SQLite designates for a program to say a file is its own
+// (https://www.sqlite.org/pragma.html#pragma_application_id); file(1) and
+// other tools read it there. It is the ASCII bytes "FDKT". user_version cannot
+// serve, since every program numbers its schema from one.
+const applicationID = 0x46444B54
 
 // migration is one step of the ladder. Statements run in order, inside the
 // single transaction that also bumps user_version, so a partially-applied
@@ -119,9 +127,20 @@ func migrate(ctx context.Context, db *sql.DB, existing bool) (err error) {
 		}
 	}()
 
-	var current int
+	var current, appID int
 	if serr := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&current); serr != nil {
 		return fmt.Errorf("reading schema version: %w", serr)
+	}
+	if serr := tx.QueryRowContext(ctx, `PRAGMA application_id`).Scan(&appID); serr != nil {
+		return fmt.Errorf("reading application ID: %w", serr)
+	}
+
+	// Identified before any migration step runs, so a database another program
+	// keeps is refused untouched.
+	if existing {
+		if ierr := identify(ctx, tx, current, appID); ierr != nil {
+			return ierr
+		}
 	}
 
 	// The ladder only climbs, so a store already past this binary's version is
@@ -130,21 +149,6 @@ func migrate(ctx context.Context, db *sql.DB, existing bool) (err error) {
 	// about a column this binary has never heard of. Reachable in normal use: a
 	// store outlives the binaries that open it, and an older copy lingering in
 	// ~/.local/bin can be launched against a store a newer one has migrated.
-	// Checked before any migration step runs, so a database another program
-	// keeps is refused untouched. The version alone is no evidence: every
-	// program numbers its schema from one.
-	if existing {
-		if current == 0 {
-			return errNotAStore
-		}
-		has, herr := holdsObservations(ctx, tx)
-		if herr != nil {
-			return herr
-		}
-		if !has {
-			return errNotAStore
-		}
-	}
 	if current > schemaVersion {
 		return fmt.Errorf(
 			"store schema version %d is newer than this binary supports (%d); upgrade field-docket",
@@ -172,26 +176,130 @@ func migrate(ctx context.Context, db *sql.DB, existing bool) (err error) {
 		}
 	}
 
+	// Stamped only where unset: an ID some other program wrote is left as it
+	// is, and a store opened under that claim is not one OpenExisting accepts.
+	if appID == 0 {
+		setID := fmt.Sprintf(`PRAGMA application_id = %d`, applicationID)
+		if _, eerr := tx.ExecContext(ctx, setID); eerr != nil {
+			return fmt.Errorf("recording application ID: %w", eerr)
+		}
+	}
+
 	if cerr := tx.Commit(); cerr != nil {
 		return fmt.Errorf("committing schema migration: %w", cerr)
 	}
 	return nil
 }
 
-// rowQueryer is what holdsObservations needs, satisfied by both a transaction
-// and a connection pool.
-type rowQueryer interface {
-	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+// errNotAStore reports a database that is not a field-docket store: an empty
+// file left by an interrupted first open, or a database another program keeps.
+var errNotAStore = errors.New("not a field-docket store")
+
+// identify decides whether the database a transaction is open on is a
+// field-docket store, for OpenExisting, before anything is written to it.
+//
+// The application ID is the evidence SQLite designates, so it decides where it
+// is set: this store's ID accepts, another program's refuses. A store written
+// before stores carried the ID has none, and for it the schema is the only
+// evidence left: its observation columns must be exactly those the migration
+// ladder produces at the version it declares. A version alone proves nothing,
+// since every program numbers its schema from one, and nor does a table name.
+// Only columns are compared, not the whole schema: dropping the append-only
+// triggers is the documented way to redact an observation, and a store that
+// has been redacted is still a store.
+func identify(ctx context.Context, tx *sql.Tx, version, appID int) error {
+	switch {
+	case appID == applicationID:
+		return nil
+	case appID != 0:
+		return fmt.Errorf("%w: it belongs to another program (application ID %#x)", errNotAStore, appID)
+	case version == 0:
+		return fmt.Errorf("%w: its schema was never created", errNotAStore)
+	}
+
+	want, err := ladderColumns(ctx, version)
+	if err != nil {
+		return err
+	}
+	got, err := observationColumns(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if !slices.Equal(got, want) {
+		return fmt.Errorf("%w: its observation table is not the one schema version %d defines", errNotAStore, version)
+	}
+	return nil
 }
 
-// holdsObservations reports whether db has this store's observation table,
-// the evidence that a database is a docket rather than one that merely shares
-// a schema version number with it.
-func holdsObservations(ctx context.Context, db rowQueryer) (bool, error) {
-	var n int
-	if err := db.QueryRowContext(ctx,
-		`SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'observation'`).Scan(&n); err != nil {
-		return false, fmt.Errorf("reading schema: %w", err)
+// column is one row of SQLite's table_info for the observation table.
+type column struct {
+	name    string
+	typ     string
+	notNull bool
+	dflt    sql.NullString
+	pk      int
+}
+
+// rowsQueryer is what observationColumns needs, satisfied by both a
+// transaction and a connection pool.
+type rowsQueryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// observationColumns lists the observation table's columns in declaration
+// order, empty where the database has no such table.
+func observationColumns(ctx context.Context, db rowsQueryer) (cols []column, err error) {
+	rows, err := db.QueryContext(ctx,
+		`SELECT name, type, "notnull", dflt_value, pk FROM pragma_table_info('observation') ORDER BY cid`)
+	if err != nil {
+		return nil, fmt.Errorf("reading the observation table's columns: %w", err)
 	}
-	return n == 1, nil
+	defer func() {
+		if cerr := rows.Close(); cerr != nil {
+			err = errors.Join(err, fmt.Errorf("closing column listing: %w", cerr))
+		}
+	}()
+	for rows.Next() {
+		var c column
+		if serr := rows.Scan(&c.name, &c.typ, &c.notNull, &c.dflt, &c.pk); serr != nil {
+			return nil, fmt.Errorf("reading a column: %w", serr)
+		}
+		cols = append(cols, c)
+	}
+	if rerr := rows.Err(); rerr != nil {
+		return nil, fmt.Errorf("listing columns: %w", rerr)
+	}
+	return cols, nil
+}
+
+// ladderColumns builds the observation table the migration ladder produces at
+// version in a private in-memory database, and lists its columns. Deriving the
+// expected shape from the ladder itself, rather than from a list kept beside
+// it, means a later migration is covered without anyone remembering to update
+// the check.
+func ladderColumns(ctx context.Context, version int) (cols []column, err error) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		return nil, fmt.Errorf("opening reference schema: %w", err)
+	}
+	defer func() {
+		if cerr := db.Close(); cerr != nil {
+			err = errors.Join(err, fmt.Errorf("closing reference schema: %w", cerr))
+		}
+	}()
+	// Each connection to :memory: is a database of its own, so the pool is
+	// held to one for the statements and the listing to see the same one.
+	db.SetMaxOpenConns(1)
+
+	for _, m := range migrations {
+		if m.version > version {
+			break
+		}
+		for _, stmt := range m.stmts {
+			if _, eerr := db.ExecContext(ctx, stmt); eerr != nil {
+				return nil, fmt.Errorf("building reference schema version %d: %w", m.version, eerr)
+			}
+		}
+	}
+	return observationColumns(ctx, db)
 }

@@ -43,6 +43,21 @@ func TestOpenExistingRefusesAnythingButAStore(t *testing.T) {
 		{"another program's database at an older store's version", func(t *testing.T, path string) {
 			foreignDatabaseAt(t, path, 1)
 		}, "not a field-docket store"},
+		// A table name is no more evidence than a version: another program can
+		// keep a table called observation too, and migrating would add this
+		// store's columns to it.
+		{"another program's observation table", func(t *testing.T, path string) {
+			rawDatabaseAt(t, path,
+				"CREATE TABLE observation (station TEXT, temperature REAL)",
+				"INSERT INTO observation VALUES ('north', 4.5)",
+				"PRAGMA user_version = 1")
+		}, "not a field-docket store"},
+		// The header's application ID is how a program says a file is its own,
+		// so one naming another program outranks a schema that looks right.
+		{"a store-shaped database another program has claimed", func(t *testing.T, path string) {
+			closedStoreAt(t, path)
+			rawDatabaseAt(t, path, "PRAGMA application_id = 1196444487")
+		}, "belongs to another program"},
 	}
 
 	for _, tt := range tests {
@@ -140,6 +155,14 @@ func TestOpenExistingOpensRealStores(t *testing.T) {
 		{"a store from an older binary", func(t *testing.T, path string) {
 			versionOneStoreAt(t, path, 2)
 		}, 2},
+		// Dropping the append-only triggers is the documented redaction path,
+		// so an unmarked store whose triggers are gone is still a store.
+		{"a redacted store from an older binary", func(t *testing.T, path string) {
+			versionOneStoreAt(t, path, 2)
+			rawDatabaseAt(t, path,
+				"DROP TRIGGER observation_no_update",
+				"DROP TRIGGER observation_no_delete")
+		}, 2},
 		// The usual backup: a server is running, so the sidecars exist and
 		// recent observations may sit in the WAL rather than the main file.
 		{"a store a server holds open", func(t *testing.T, path string) {
@@ -176,23 +199,86 @@ func TestOpenExistingOpensRealStores(t *testing.T) {
 // its own table and the given schema version.
 func foreignDatabaseAt(t *testing.T, path string, version int) {
 	t.Helper()
+	rawDatabaseAt(t, path,
+		"CREATE TABLE notes (body TEXT)",
+		"INSERT INTO notes VALUES ('not an observation')",
+		"PRAGMA user_version = "+strconv.Itoa(version))
+}
+
+// rawDatabaseAt runs stmts against the database at path through a plain
+// connection, outside anything this package does on open.
+func rawDatabaseAt(t *testing.T, path string, stmts ...string) {
+	t.Helper()
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
-		t.Fatalf("open foreign database: %v", err)
+		t.Fatalf("open raw database: %v", err)
 	}
 	defer func() {
 		if cerr := db.Close(); cerr != nil {
-			t.Fatalf("close foreign database: %v", cerr)
+			t.Fatalf("close raw database: %v", cerr)
 		}
 	}()
-	for _, stmt := range []string{
-		"CREATE TABLE notes (body TEXT)",
-		"INSERT INTO notes VALUES ('not an observation')",
-		"PRAGMA user_version = " + strconv.Itoa(version),
-	} {
+	for _, stmt := range stmts {
 		if _, eerr := db.ExecContext(context.Background(), stmt); eerr != nil {
 			t.Fatalf("%s: %v", stmt, eerr)
 		}
+	}
+}
+
+// applicationIDOf reads the application ID from the header of the database at
+// path, without going through this package.
+func applicationIDOf(t *testing.T, path string) int {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("open raw database: %v", err)
+	}
+	defer func() {
+		if cerr := db.Close(); cerr != nil {
+			t.Fatalf("close raw database: %v", cerr)
+		}
+	}()
+	var id int
+	if serr := db.QueryRowContext(context.Background(), "PRAGMA application_id").Scan(&id); serr != nil {
+		t.Fatalf("read application ID: %v", serr)
+	}
+	return id
+}
+
+// TestStoresCarryTheApplicationID covers the mark SQLite designates for a
+// program to say a database file is its own: Open sets it on a new store and
+// on one written before the mark existed, and OpenExisting sets it on such a
+// store once its schema shows it to be one, so a snapshot of it carries it too.
+func TestStoresCarryTheApplicationID(t *testing.T) {
+	tests := []struct {
+		name string
+		open func(t *testing.T, path string)
+	}{
+		{"a new store", func(t *testing.T, path string) { closedStoreAt(t, path) }},
+		{"a store from before the mark, opened", func(t *testing.T, path string) {
+			versionOneStoreAt(t, path, 1)
+			closedStoreAt(t, path)
+		}},
+		{"a store from before the mark, opened for a snapshot", func(t *testing.T, path string) {
+			versionOneStoreAt(t, path, 1)
+			st, err := OpenExisting(context.Background(), path)
+			if err != nil {
+				t.Fatalf("OpenExisting: %v", err)
+			}
+			if cerr := st.Close(); cerr != nil {
+				t.Fatalf("close: %v", cerr)
+			}
+		}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "field-docket.db")
+			tt.open(t, path)
+			if got := applicationIDOf(t, path); got != applicationID {
+				t.Errorf("application ID = %#x, want %#x", got, applicationID)
+			}
+		})
 	}
 }
 
