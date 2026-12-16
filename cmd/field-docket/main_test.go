@@ -51,19 +51,25 @@ func TestParseServeFlags(t *testing.T) {
 	}
 }
 
-// TestParseServeFlagsRejectsABlankStore covers a registration that passes
-// --store with nothing in it, as a template rendering an unset variable does.
-// Treating that as absent would send the server to the config's store or the
-// default without a word, which is the silent fallback --store exists to rule
-// out; an explicitly empty value has no meaning that would justify it.
-func TestParseServeFlagsRejectsABlankStore(t *testing.T) {
+// TestParseServeFlagsRejectsAStoreWithoutAPath covers a registration that
+// passes --store with nothing in it, as a template rendering an unset variable
+// does. Rendered into an argument list, the value arrives empty; rendered
+// through a shell, the empty word drops out and the flag parser takes the next
+// argument as the path instead. Accepting either would send the server to some
+// other store without a word — in the second case to a new store named after a
+// flag, with --require-store consumed rather than set — which is the silent
+// misroute --store exists to rule out.
+func TestParseServeFlagsRejectsAStoreWithoutAPath(t *testing.T) {
 	for _, args := range [][]string{
 		{"--store", ""},
 		{"--store="},
 		{"--store", "   "},
+		{"--store", "--require-store"},
+		{"--store", "-require-store"},
+		{"--store", "--config", "/tmp/config.yml"},
 	} {
 		if _, err := parseServeFlags(args); err == nil {
-			t.Errorf("blank store %q was accepted", args)
+			t.Errorf("store without a path %q was accepted", args)
 		}
 	}
 }

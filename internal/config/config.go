@@ -21,9 +21,10 @@ import (
 // Config is the validated server configuration.
 type Config struct {
 	// Store is the path to the SQLite store, with a leading ~ expanded, or ""
-	// when the config omits it. An empty Store means "use the default
-	// location"; resolving that default belongs to the composition root, so
-	// config stays ignorant of the store package.
+	// when the config omits it. An empty Store means only that the config names
+	// no store; which store is opened — a --store flag, or the default location
+	// — is decided by the composition root, so config stays ignorant of the
+	// store package.
 	Store string
 
 	// AllowUnsafePermissions lists store paths, each with a leading ~ expanded,

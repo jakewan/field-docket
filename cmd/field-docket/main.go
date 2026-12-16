@@ -130,22 +130,26 @@ func (t storeTarget) origin() string {
 	case t.source == sourceFlag:
 		return "named by --store"
 	case t.source == sourceConfig:
-		return "named by the config at " + t.configPath
+		return "named by the config at " + displayPath(t.configPath)
 	case t.configFound:
-		return "the default location; the config at " + t.configPath + " names no store"
+		return "the default location; the config at " + displayPath(t.configPath) + " names no store"
 	default:
-		return "the default location; there is no config file at " + t.configPath
+		return "the default location; there is no config file at " + displayPath(t.configPath)
 	}
 }
 
-// absPath is the store path made absolute for display. A relative path
-// resolves against whatever directory the client started the server in, so
-// the spelling the operator wrote does not say which file was meant.
-func (t storeTarget) absPath() string {
-	if abs, err := filepath.Abs(t.path); err == nil {
+// displayPath makes a path absolute for an operator to read. A relative path
+// resolves against whatever directory the client started the server in, so the
+// spelling the operator wrote does not say which file was meant. An empty path
+// is a default store that could not be located, which only a refusal reports.
+func displayPath(p string) string {
+	if p == "" {
+		return "(the default location could not be resolved)"
+	}
+	if abs, err := filepath.Abs(p); err == nil {
 		return abs
 	}
-	return t.path
+	return p
 }
 
 // report is the startup line naming the store and where its path came from.
@@ -155,7 +159,7 @@ func (t storeTarget) absPath() string {
 // the agent, and a mistyped path is reported as about to be created only on
 // its first use — after that a store exists there like any other.
 func (t storeTarget) report() string {
-	line := fmt.Sprintf("store %s (%s)", t.absPath(), t.origin())
+	line := fmt.Sprintf("store %s (%s)", displayPath(t.path), t.origin())
 	switch {
 	case t.refusal() != nil:
 		return line + ", not opened"
@@ -188,24 +192,28 @@ func resolveStore(ctx context.Context, flags storeFlags) (storeTarget, error) {
 	case cfg.Store != "":
 		target.path, target.source = cfg.Store, sourceConfig
 	default:
-		target.path, err = store.DefaultPath()
-		if err != nil {
-			return storeTarget{}, err
-		}
 		target.source = sourceDefault
+		path, derr := store.DefaultPath()
+		// A named config that has lost its store line loads cleanly, so this is
+		// the one point at which the fallback can be refused. It comes before
+		// anything inspects the default store: the operator has ruled that store
+		// out, so failing to locate or read it must not turn this refusal into a
+		// startup exit about a store they never asked for.
+		if flags.requireStore {
+			target.path = path // empty when the default could not be located
+			target.unnamed = unnamedStoreError(target)
+			return target, nil
+		}
+		if derr != nil {
+			return storeTarget{}, derr
+		}
+		target.path = path
 	}
 
 	if _, serr := os.Stat(target.path); serr == nil {
 		target.exists = true
 	} else if !errors.Is(serr, os.ErrNotExist) {
 		return storeTarget{}, fmt.Errorf("checking store %s: %w", target.path, serr)
-	}
-
-	// A named config that has lost its store line loads cleanly, so this is the
-	// one point at which the fallback can be refused.
-	if target.source == sourceDefault && flags.requireStore {
-		target.unnamed = unnamedStoreError(target)
-		return target, nil
 	}
 
 	issues, err := store.CheckPermissions(target.path)
@@ -231,13 +239,17 @@ func resolveStore(ctx context.Context, flags storeFlags) (storeTarget, error) {
 // operator believes is in place: one missing its store line, or one the
 // client reads from a different location than the operator's shell does.
 func unnamedStoreError(t storeTarget) error {
-	looked := "the config at " + t.configPath + " sets no store"
+	looked := "the config at " + displayPath(t.configPath) + " sets no store"
 	if !t.configFound {
-		looked = "there is no config file at " + t.configPath
+		looked = "there is no config file at " + displayPath(t.configPath)
+	}
+	fallback := "the default store"
+	if t.path != "" {
+		fallback += " " + displayPath(t.path)
 	}
 	return fmt.Errorf("--require-store is set, but nothing names the store: --store was not passed and %s, "+
-		"so it would fall back to the default store %s; name the store with store: in the config or with --store",
-		looked, t.path)
+		"so it would fall back to %s; name the store with store: in the config or with --store",
+		looked, fallback)
 }
 
 // allowlisted reports whether any entry names the same file as path.
@@ -313,7 +325,7 @@ func runSnapshot(ctx context.Context, args []string) error {
 	if !target.exists {
 		return fmt.Errorf("no store exists at %s (%s); nothing was written, "+
 			"since snapshotting it would create an empty store and replace the destination with a copy of it",
-			target.absPath(), target.origin())
+			displayPath(target.path), target.origin())
 	}
 	// Unlike the serve path, a snapshot of a suspect store still runs. Capturing
 	// it is how an operator gets a copy to examine before deciding whether to
@@ -355,10 +367,14 @@ type storeFlags struct {
 // snapshot both use it, so the two cannot come to resolve the store
 // differently.
 //
-// An explicitly blank --store is an error rather than an absent flag. It is
-// what a client registration rendering an unset variable produces, and
-// treating it as absent would send the server to the config's store or the
-// default without a word — the silent fallback the flag exists to rule out.
+// A --store with no path is an error rather than an absent flag. A client
+// registration rendering an unset variable produces one of two shapes: an
+// empty argument, or — through a shell, where the empty word drops out — the
+// next flag taken as the path, since the flag parser hands a string flag the
+// following argument whatever it starts with. Accepting either would send the
+// server to some other store without a word, the silent misroute the flag
+// exists to rule out. A real path beginning with a dash can be written with a
+// directory part, as ./-name.
 func addStoreFlags(fs *flag.FlagSet) *storeFlags {
 	f := &storeFlags{}
 	fs.StringVar(&f.config, "config", "", "path to the config file")
@@ -366,6 +382,10 @@ func addStoreFlags(fs *flag.FlagSet) *storeFlags {
 		trimmed := strings.TrimSpace(v)
 		if trimmed == "" {
 			return errors.New("blank; pass a store path or omit --store")
+		}
+		if strings.HasPrefix(trimmed, "-") {
+			return errors.New("looks like a flag, not a path; --store needs a path " +
+				"(write one beginning with a dash as ./-name)")
 		}
 		expanded, err := config.ExpandTilde(trimmed, "--store path")
 		if err != nil {

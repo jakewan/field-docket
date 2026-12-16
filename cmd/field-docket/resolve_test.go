@@ -327,6 +327,60 @@ func TestResolveStoreRequireStoreRefusesTheDefault(t *testing.T) {
 	}
 }
 
+// TestResolveStoreRequireStoreRefusesBeforeTouchingTheDefault holds the
+// refusal ahead of anything that inspects the default store. The operator has
+// ruled that store out, so a failure resolving or reading it must not turn the
+// in-band refusal into a startup exit about a store they never asked for —
+// leaving the agent with missing tools and no reason.
+func TestResolveStoreRequireStoreRefusesBeforeTouchingTheDefault(t *testing.T) {
+	t.Run("the default store cannot be read", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("file mode bits are synthesised on Windows")
+		}
+		if os.Geteuid() == 0 {
+			t.Skip("root reads a directory whatever its mode")
+		}
+		defaultStore, _ := isolate(t)
+		dir := filepath.Dir(defaultStore)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatalf("create store dir: %v", err)
+		}
+		if err := os.Chmod(dir, 0o000); err != nil {
+			t.Fatalf("chmod store dir: %v", err)
+		}
+		t.Cleanup(func() {
+			if err := os.Chmod(dir, 0o700); err != nil {
+				t.Errorf("restore store dir: %v", err)
+			}
+		})
+
+		target, err := resolveStore(context.Background(), storeFlags{requireStore: true})
+		if err != nil {
+			t.Fatalf("resolve store failed instead of refusing: %v", err)
+		}
+		if target.unnamed == nil {
+			t.Fatal("the default store was not refused")
+		}
+	})
+
+	t.Run("the default store cannot be located", func(t *testing.T) {
+		isolate(t)
+		t.Setenv("XDG_STATE_HOME", "")
+		t.Setenv("HOME", "")
+
+		target, err := resolveStore(context.Background(), storeFlags{requireStore: true})
+		if err != nil {
+			t.Fatalf("resolve store failed instead of refusing: %v", err)
+		}
+		if target.unnamed == nil {
+			t.Fatal("the default store was not refused")
+		}
+		if got := target.report(); !strings.Contains(got, "not opened") {
+			t.Errorf("report does not say the store was not opened: %s", got)
+		}
+	})
+}
+
 func TestResolveStoreRequireStoreAcceptsANamedStore(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -481,6 +535,13 @@ func TestStoreReport(t *testing.T) {
 			name:   "default, with no config file",
 			target: storeTarget{path: abs, source: sourceDefault, configPath: "/etc/fd.yml", exists: true},
 			want:   []string{abs, "default", "no config file at /etc/fd.yml"},
+		},
+		{
+			// A config named relatively resolves against the client's working
+			// directory too, so its spelling does not say which file was read.
+			name:   "named by a config named relatively",
+			target: storeTarget{path: abs, source: sourceConfig, configPath: "fd.yml", configFound: true, exists: true},
+			want:   []string{"config at " + filepath.Join(dir, "fd.yml")},
 		},
 		{
 			name:   "about to be created",
