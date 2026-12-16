@@ -207,18 +207,32 @@ func WithClock(now func() time.Time) Option {
 // silently.
 //
 // writable selects the one asymmetric parameter, _txlock. See Open.
-func dsn(path string, writable bool) string {
-	params := []string{
-		"_pragma=busy_timeout(5000)",
-		"_pragma=journal_mode(WAL)",
+//
+// existing is for OpenExisting, whose path may hold something that is not a
+// store, so it must not change the file before the schema check refuses it. It
+// adds SQLite's mode=rw, which opens read-write without the create the driver
+// otherwise asks for, so a file that vanishes between OpenExisting's check and
+// the open fails to open rather than coming back as a new store. And it leaves
+// out journal_mode: a real store is already in WAL mode, which SQLite records
+// in the file, while setting it would write a header into an empty file and
+// switch another program's database to WAL.
+func dsn(path string, writable, existing bool) string {
+	params := []string{"_pragma=busy_timeout(5000)"}
+	if !existing {
+		params = append(params, "_pragma=journal_mode(WAL)")
+	}
+	params = append(params,
 		// The standard WAL pairing. Crash-safe against process death; the
 		// residual exposure is losing the most recently committed transactions
 		// on a power cut, which is accepted because an fsync per observation
 		// buys little for a local evidence log.
 		"_pragma=synchronous(NORMAL)",
-	}
+	)
 	if writable {
 		params = append(params, "_txlock=immediate")
+	}
+	if existing {
+		params = append(params, "mode=rw")
 	}
 	return "file:" + uriPath(path) + "?" + strings.Join(params, "&")
 }
@@ -259,24 +273,34 @@ func uriPath(path string) string {
 // actively harmful: any read transaction would then issue BEGIN IMMEDIATE, take
 // a write lock, and serialise reviews against records — the opposite of what
 // WAL is here to provide.
-func Open(ctx context.Context, path string, opts ...Option) (s *Store, err error) {
-	if err = os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, fmt.Errorf("creating store directory: %w", err)
-	}
+func Open(ctx context.Context, path string, opts ...Option) (*Store, error) {
+	return open(ctx, path, false, opts)
+}
 
-	// Create the file with restrictive permissions before the driver can.
-	// SQLite stamps the -wal and -shm sidecars with the main file's mode when it
-	// creates them, during the first WAL-mode open — earlier than any chmod
-	// could run. Observations can carry project detail, so the mode has to be
-	// right at creation rather than corrected afterwards.
-	f, ferr := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	switch {
-	case ferr == nil:
-		if cerr := f.Close(); cerr != nil {
-			return nil, fmt.Errorf("closing newly created store file: %w", cerr)
+// OpenExisting connects to a store that already exists at path, creating
+// nothing: no directory, no file, and no schema. It is for reading a store
+// that must not be made up on the spot — a snapshot source, whose copy replaces
+// its destination — so a path holding no store, or a file whose schema was
+// never created, is refused. A store written by an older binary is still
+// migrated, as Open would migrate it.
+func OpenExisting(ctx context.Context, path string, opts ...Option) (*Store, error) {
+	return open(ctx, path, true, opts)
+}
+
+// errNotAStore reports a database whose schema was never created: an empty
+// file left by an interrupted first open, or a database something else wrote.
+var errNotAStore = errors.New("not a field-docket store: its schema was never created")
+
+func open(ctx context.Context, path string, existing bool, opts []Option) (s *Store, err error) {
+	if existing {
+		if _, serr := os.Stat(path); serr != nil {
+			if errors.Is(serr, os.ErrNotExist) {
+				return nil, fmt.Errorf("no store exists at %s", path)
+			}
+			return nil, fmt.Errorf("checking store %s: %w", path, serr)
 		}
-	case !errors.Is(ferr, os.ErrExist):
-		return nil, fmt.Errorf("creating store file: %w", ferr)
+	} else if cerr := createStoreFile(path); cerr != nil {
+		return nil, cerr
 	}
 
 	st := &Store{now: time.Now}
@@ -293,7 +317,7 @@ func Open(ctx context.Context, path string, opts ...Option) (s *Store, err error
 		}
 	}()
 
-	writeDB, werr := sql.Open("sqlite", dsn(path, true))
+	writeDB, werr := sql.Open("sqlite", dsn(path, true, existing))
 	if werr != nil {
 		return nil, fmt.Errorf("opening store for writing: %w", werr)
 	}
@@ -303,17 +327,44 @@ func Open(ctx context.Context, path string, opts ...Option) (s *Store, err error
 	// cross-process contention, which is what it is good at.
 	writeDB.SetMaxOpenConns(1)
 
-	readDB, rerr := sql.Open("sqlite", dsn(path, false))
+	readDB, rerr := sql.Open("sqlite", dsn(path, false, existing))
 	if rerr != nil {
 		return nil, fmt.Errorf("opening store for reading: %w", rerr)
 	}
 	st.readDB = readDB
 
-	if ierr := initialize(ctx, writeDB); ierr != nil {
+	if ierr := initialize(ctx, writeDB, existing); ierr != nil {
+		if existing {
+			return nil, fmt.Errorf("opening %s: %w", path, ierr)
+		}
 		return nil, ierr
 	}
 
 	return st, nil
+}
+
+// createStoreFile makes the store's directory and an empty store file, leaving
+// an existing file alone.
+//
+// The file is created with restrictive permissions before the driver can.
+// SQLite stamps the -wal and -shm sidecars with the main file's mode when it
+// creates them, during the first WAL-mode open — earlier than any chmod could
+// run. Observations can carry project detail, so the mode has to be right at
+// creation rather than corrected afterwards.
+func createStoreFile(path string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("creating store directory: %w", err)
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	switch {
+	case err == nil:
+		if cerr := f.Close(); cerr != nil {
+			return fmt.Errorf("closing newly created store file: %w", cerr)
+		}
+	case !errors.Is(err, os.ErrExist):
+		return fmt.Errorf("creating store file: %w", err)
+	}
+	return nil
 }
 
 // initialize establishes the connection and brings the schema up to date,
@@ -337,7 +388,7 @@ func Open(ctx context.Context, path string, opts ...Option) (s *Store, err error
 // the busy_timeout window. It fails only under repetition, though — a single run
 // passes with the retry gone — so do not read one green run as showing this is
 // dead code.
-func initialize(ctx context.Context, writeDB *sql.DB) error {
+func initialize(ctx context.Context, writeDB *sql.DB, existing bool) error {
 	var err error
 	for attempt := range initAttempts {
 		if attempt > 0 {
@@ -354,7 +405,7 @@ func initialize(ctx context.Context, writeDB *sql.DB) error {
 			}
 			return fmt.Errorf("connecting to store: %w", err)
 		}
-		if err = migrate(ctx, writeDB); err != nil {
+		if err = migrate(ctx, writeDB, existing); err != nil {
 			if isBusy(err) {
 				continue
 			}

@@ -141,7 +141,7 @@ The code still compiles and runs on Windows, so `go install` works and the permi
 
 ## Backups
 
-`field-docket snapshot <path>` writes a consistent single-file copy of the store, suitable for backup. It finds the store the way the server does and takes the same `--config`, `--store` and `--require-store` flags. It refuses a path where no store exists rather than creating an empty one there and copying that over the destination. That catches a mistyped path only until something opens it: once a server has started on the same typo, a store exists there and is snapshotted like any other.
+`field-docket snapshot <path>` writes a consistent single-file copy of the store, suitable for backup. It finds the store the way the server does and takes the same `--config`, `--store` and `--require-store` flags. It refuses a path where no store exists, and a file that holds none (such as an empty one), rather than making an empty store there and copying that over the destination. That catches a mistyped path only until something opens it: once a server has started on the same typo, a store exists there and is snapshotted like any other.
 
 Use it rather than copying the database file directly: a file copy of a live WAL database can capture a mid-transaction state that will not open.
 

@@ -351,7 +351,11 @@ func runSnapshot(ctx context.Context, args []string) error {
 			target.path)
 	}
 
-	st, err := store.Open(ctx, target.path)
+	// OpenExisting rather than Open, because the check above is only a check:
+	// a file that exists can still hold no store (an empty file left by an
+	// interrupted first open), or vanish before the open, and Open would make
+	// either into an empty store whose copy then replaces the destination.
+	st, err := store.OpenExisting(ctx, target.path)
 	if err != nil {
 		return err
 	}

@@ -689,3 +689,32 @@ func TestSnapshotRefusesAMissingSource(t *testing.T) {
 		})
 	}
 }
+
+// TestSnapshotRefusesAnEmptySource covers a file that exists but holds no
+// store — what an interrupted first open, or a touch, leaves behind. It passes
+// the existence check, so only the open can refuse it, and an open that made
+// it into a store would copy an empty docket over the previous backup.
+func TestSnapshotRefusesAnEmptySource(t *testing.T) {
+	isolate(t)
+	source := filepath.Join(t.TempDir(), "empty.db")
+	if err := os.WriteFile(source, nil, 0o600); err != nil {
+		t.Fatalf("create empty source: %v", err)
+	}
+	dest := filepath.Join(t.TempDir(), "backup.db")
+	previous := []byte("the previous good backup")
+	if err := os.WriteFile(dest, previous, 0o600); err != nil {
+		t.Fatalf("seed destination: %v", err)
+	}
+
+	err := runSnapshot(context.Background(), []string{"--store", source, dest})
+	if err == nil || !strings.Contains(err.Error(), "not a field-docket store") {
+		t.Fatalf("snapshot = %v, want a refusal saying the source is not a store", err)
+	}
+	got, rerr := os.ReadFile(dest)
+	if rerr != nil {
+		t.Fatalf("read destination: %v", rerr)
+	}
+	if string(got) != string(previous) {
+		t.Error("the previous backup was replaced")
+	}
+}

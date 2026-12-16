@@ -101,7 +101,10 @@ var migrations = []migration{
 // would otherwise each read user_version 0 and each try to create the table.
 // An immediate transaction takes the write lock up front, so the losers block
 // on the busy handler and then observe the winner's committed user_version.
-func migrate(ctx context.Context, db *sql.DB) (err error) {
+//
+// existing refuses a database whose schema was never created rather than
+// creating it, for OpenExisting.
+func migrate(ctx context.Context, db *sql.DB, existing bool) (err error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("beginning schema migration: %w", err)
@@ -127,6 +130,9 @@ func migrate(ctx context.Context, db *sql.DB) (err error) {
 	// about a column this binary has never heard of. Reachable in normal use: a
 	// store outlives the binaries that open it, and an older copy lingering in
 	// ~/.local/bin can be launched against a store a newer one has migrated.
+	if existing && current == 0 {
+		return errNotAStore
+	}
 	if current > schemaVersion {
 		return fmt.Errorf(
 			"store schema version %d is newer than this binary supports (%d); upgrade field-docket",
