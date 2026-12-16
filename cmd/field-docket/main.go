@@ -142,12 +142,20 @@ func (t storeTarget) origin() string {
 // resolves against whatever directory the client started the server in, so the
 // spelling the operator wrote does not say which file was meant. An empty path
 // is a default store that could not be located, which only a refusal reports.
+//
+// The working directory is prefixed rather than the path cleaned, as
+// filepath.Abs would: cleaning removes "a/.." lexically, but the kernel resolves
+// ".." from wherever a symbolic link "a" points, so a cleaned path can name a
+// different file from the one checked and opened.
 func displayPath(p string) string {
 	if p == "" {
 		return "(the default location could not be resolved)"
 	}
-	if abs, err := filepath.Abs(p); err == nil {
-		return abs
+	if filepath.IsAbs(p) {
+		return p
+	}
+	if wd, err := os.Getwd(); err == nil {
+		return wd + string(filepath.Separator) + p
 	}
 	return p
 }

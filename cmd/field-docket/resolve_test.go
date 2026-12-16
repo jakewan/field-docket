@@ -239,24 +239,29 @@ func TestResolveStoreReportsWhereTheStoreCameFrom(t *testing.T) {
 		wantPath string
 	}{
 		{name: "nothing named", wantSource: sourceDefault},
-		{name: "the config names a store", config: "store: /from/config.db\n", wantSource: sourceConfig, wantPath: "/from/config.db"},
+		{name: "the config names a store", config: "store: {dir}/config.db\n", wantSource: sourceConfig, wantPath: "{dir}/config.db"},
 		// The use the issue's constraint protects: a named config that relies on
 		// the default store for everything but the allowlist.
 		{name: "the config sets only the allowlist", config: "allow_unsafe_permissions: []\n", wantSource: sourceDefault},
 		{name: "the config has a blank store", config: "store:\n", wantSource: sourceDefault},
 		{name: "the config has a null store", config: "store: ~\n", wantSource: sourceDefault},
-		{name: "--store beats the config", config: "store: /from/config.db\n", store: "/from/flag.db", wantSource: sourceFlag, wantPath: "/from/flag.db"},
-		{name: "--store without a config", store: "/from/flag.db", wantSource: sourceFlag, wantPath: "/from/flag.db"},
+		{name: "--store beats the config", config: "store: {dir}/config.db\n", store: "{dir}/flag.db", wantSource: sourceFlag, wantPath: "{dir}/flag.db"},
+		{name: "--store without a config", store: "{dir}/flag.db", wantSource: sourceFlag, wantPath: "{dir}/flag.db"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			defaultStore, _ := isolate(t)
-			flags := storeFlags{store: tt.store}
+			// Named stores live under a per-test directory, since resolution
+			// now probes the path and its sidecars, and a real directory at a
+			// fixed absolute path could change the result.
+			dir := t.TempDir()
+			at := func(s string) string { return strings.ReplaceAll(s, "{dir}", dir) }
+			flags := storeFlags{store: at(tt.store)}
 			if tt.config != "" {
-				flags.config = writeNamedConfig(t, tt.config)
+				flags.config = writeNamedConfig(t, at(tt.config))
 			}
-			want := tt.wantPath
+			want := at(tt.wantPath)
 			if want == "" {
 				want = defaultStore
 			}
@@ -387,10 +392,10 @@ func TestResolveStoreRequireStoreAcceptsANamedStore(t *testing.T) {
 		flags func(t *testing.T) storeFlags
 	}{
 		{"named by the config", func(t *testing.T) storeFlags {
-			return storeFlags{config: writeNamedConfig(t, "store: /from/config.db\n"), requireStore: true}
+			return storeFlags{config: writeNamedConfig(t, "store: "+filepath.Join(t.TempDir(), "config.db")+"\n"), requireStore: true}
 		}},
-		{"named by --store", func(*testing.T) storeFlags {
-			return storeFlags{store: "/from/flag.db", requireStore: true}
+		{"named by --store", func(t *testing.T) storeFlags {
+			return storeFlags{store: filepath.Join(t.TempDir(), "flag.db"), requireStore: true}
 		}},
 	}
 
@@ -575,6 +580,33 @@ func TestStoreReport(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestDisplayPathKeepsEveryComponent covers a path that runs through a
+// symbolic link to a directory and then back up with "..". The kernel resolves
+// the ".." from where the link points, so cleaning it away lexically would name
+// a sibling of the link instead — a different file, which an operator following
+// the reported path or the suggested snapshot command would then act on.
+func TestDisplayPathKeepsEveryComponent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symbolic links need privileges on Windows")
+	}
+	dir := t.TempDir()
+	t.Chdir(dir)
+	target := filepath.Join(dir, "archive", "current")
+	if err := os.MkdirAll(target, 0o700); err != nil {
+		t.Fatalf("create link target: %v", err)
+	}
+	if err := os.Symlink(target, filepath.Join(dir, "link")); err != nil {
+		t.Fatalf("create link: %v", err)
+	}
+
+	for _, p := range []string{"link/../docket.db", dir + "/link/../docket.db"} {
+		want := dir + "/link/../docket.db"
+		if got := displayPath(p); got != want {
+			t.Errorf("displayPath(%q) = %q, want %q", p, got, want)
+		}
 	}
 }
 
