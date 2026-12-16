@@ -105,15 +105,17 @@ const (
 // It names the path and what named it, since the likeliest cause is a path
 // that names the wrong file, and says how to check that path in the terms of
 // whatever named it. When the file's modes are also loose it says so: this
-// server never leaves its files that way, so the file may be a docket that
-// something outside it replaced or altered at its own path, and reading the
-// refusal as only a wrong path would leave that docket unexamined.
+// server creates a store 0600 and never loosens a mode, so a looser one traces
+// to something outside it, and the file may be a docket that something replaced
+// or altered at its own path; reading the refusal as only a wrong path would
+// leave that docket unexamined.
 func (t storeTarget) notAStoreError(cause error, refusing string) error {
 	note := ""
 	if len(t.issues) > 0 {
 		note = " Its files are also reachable by more than their owner: " + store.DescribeIssues(t.issues) +
-			"; field-docket never leaves its files that way, so if this path is where your docket was, " +
-			"something outside field-docket replaced or altered this file."
+			"; field-docket creates a store 0600 and never loosens a mode, so a looser one traces to something " +
+			"outside it, and if this path is where your docket was, something outside field-docket replaced or " +
+			"altered this file."
 	}
 	return fmt.Errorf("the store path %s (%s) holds a file %s (%w); no schema or application ID was written to it; %s.%s",
 		displayPath(t.path), t.origin(), refusing, cause, t.pathAdvice(), note)
@@ -128,7 +130,7 @@ func (t storeTarget) pathAdvice() string {
 	case sourceConfig:
 		return "check that the store in the config at " + displayPath(t.configPath) + " names the store you meant"
 	}
-	return "nothing named a store, so this is the default location: name the store you meant with --store or with store: in the config"
+	return "name the store you meant with --store or with store: in the config, since nothing named one and this is the default location"
 }
 
 // storeSource records what named the store path, so a report can tell a store
@@ -460,9 +462,9 @@ func runSnapshot(ctx context.Context, args []string) error {
 	//
 	// Its own wording rather than the served message, which offers taking a
 	// snapshot as the way forward — advice that reads as a loop to someone who
-	// is already taking one. It follows the open, which is what shows the file
-	// to be a docket; a store that failed to open for another reason, such as a
-	// newer schema, still gets it.
+	// is already taking one. It follows the open, so a file the open shows is
+	// not a store gets no warning; a failure for any other reason, such as a
+	// newer schema, still gets it, since such a file may well be a docket.
 	if target.unusable != nil {
 		log.Printf("field-docket snapshot: %s is reachable by more than its owner, "+
 			"so the record it holds may have been modified; this copy is consistent but not untouched: taking it opens the docket",

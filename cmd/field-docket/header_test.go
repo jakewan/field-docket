@@ -167,7 +167,7 @@ func TestResolveStoreSaysWhatTheFileAtTheStorePathIs(t *testing.T) {
 	}
 
 	const (
-		modeNote      = "field-docket never"
+		modeNote      = "never loosens a mode"
 		tamperWording = "this docket is not being served"
 		unmarked      = "does not carry field-docket's application ID"
 	)
@@ -306,7 +306,7 @@ func TestResolveStoreNeverExemptsAFileThatIsNotAStore(t *testing.T) {
 	if target.notAStore == nil {
 		t.Fatal("an exempted path holding another program's database was not refused as not a store")
 	}
-	if !strings.Contains(target.refusal().Error(), "field-docket never") {
+	if !strings.Contains(target.refusal().Error(), "never loosens a mode") {
 		t.Errorf("the exemption suppressed the mode finding, which governs serving and not reporting:\n%s", target.refusal())
 	}
 }

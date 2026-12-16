@@ -67,10 +67,12 @@ type UnsafeStore struct {
 // store's mark shows the file is one. Anything else is said in terms of what
 // the header did show. An unmarked database may be another program's at a
 // mistyped path, where the advice to chmod or exempt a file is advice to change
-// one that is not the operator's to change; but a docket in use carries its mark
-// only in its -wal, so the missing mark is no proof either way and the message
-// gives both readings. An empty file holds no record to have been altered, and
-// files beside a path with no database describe no file at the path.
+// one that is not the operator's to change; but a docket whose mark has not yet
+// been checkpointed into the file carries it only in its -wal, so the missing
+// mark is no proof either way and the message gives both readings. An empty
+// file holds no record to have been altered, and files beside a path with no
+// database describe no file at the path; but a -wal beside either can hold a
+// docket's last observations, which opening the path would delete.
 //
 // The snapshot is offered by u.Path because the operator may have chosen the
 // store with --store, and a snapshot run without it would copy whichever store
@@ -98,21 +100,23 @@ func UnsafeStoreError(u UnsafeStore) error {
 
 	switch u.Header {
 	case HeaderEmpty:
-		b.WriteString(" The file is empty, so no store has been made in it yet; one made from it would keep " +
-			"this mode, and so would the -wal and -shm files beside it.")
-		writeRepair(&b, u.Issues)
+		b.WriteString(" The file is empty; a store made from it would keep this mode, and so would the " +
+			"-wal and -shm files beside it.")
+		b.WriteString(copyBeforeOpening)
+		writeRepair(&b, u.Issues, repairLead)
 		b.WriteString(exemptNotYetAStore)
 		return errors.New(b.String())
 	case HeaderAbsent:
-		b.WriteString(" There is no database at the path itself, only these files beside it, and this " +
-			"server creates its files 0600, so something outside it left them there.")
-		writeRepair(&b, u.Issues)
+		b.WriteString(" There is no database at the path itself, only these files beside it.")
+		b.WriteString(copyBeforeOpening)
+		writeRepair(&b, u.Issues, repairLead)
 		b.WriteString(exemptNotYetAStore)
 		return errors.New(b.String())
 	case HeaderUnmarked:
-		fmt.Fprintf(&b, " Its header does not carry field-docket's application ID. A docket in use, or one "+
-			"copied while in use, can carry it only in its -wal; otherwise it may not be a docket at all, and "+
-			"if the store path names another program's database, the path is what is wrong: %s, and leave "+
+		fmt.Fprintf(&b, " Its header does not carry field-docket's application ID. A docket can lack it here: "+
+			"a newly made one carries it only in its -wal until a checkpoint, and one written before "+
+			"field-docket marked its dockets gains it only once opened. Otherwise it may not be a docket at all, "+
+			"and if the store path names another program's database, the path is what is wrong: %s, and leave "+
 			"this file's permissions alone. If it is a docket:", u.PathAdvice)
 	case HeaderUnknown:
 		fmt.Fprintf(&b, " Its header could not be read (%v), so it may not be a docket at all; if the store "+
@@ -134,7 +138,11 @@ func UnsafeStoreError(u UnsafeStore) error {
 		"outside it has touched these files, and a mode carries no history of what it was " +
 		"before. The record may have been modified, not merely read, so the observations " +
 		"already stored cannot be assumed intact.")
-	writeRepair(&b, u.Issues)
+	lead := repairLead
+	if u.Header != HeaderMarked {
+		lead = repairLeadIfADocket
+	}
+	writeRepair(&b, u.Issues, lead)
 
 	// Deliberately not offered as a way to capture the docket untouched: taking
 	// one opens the store, which creates its -wal/-shm sidecars beside it, and
@@ -147,6 +155,23 @@ func UnsafeStoreError(u UnsafeStore) error {
 
 	return errors.New(b.String())
 }
+
+// copyBeforeOpening is said where no docket header is at the path. SQLite
+// deletes a -wal it finds beside a database with no pages when it opens one
+// (pager.c, pagerOpenWalIfPresent), which this server does for an empty or
+// missing file, so a -wal a docket left there would go with whatever it holds;
+// copying first is the only way back. Should SQLite stop doing that, the advice
+// costs a copy and nothing more.
+const copyBeforeOpening = " Before changing anything, copy the files at and beside this path: opening an " +
+	"empty or missing database deletes a -wal left beside it, with whatever that -wal holds."
+
+// The lead-ins for the chmod remedy. Where the header does not show a docket,
+// the remedy is offered only for the case it is one, since the operator has
+// just been told the file may be another program's.
+const (
+	repairLead          = " To repair the permissions and start again, run:"
+	repairLeadIfADocket = " If it is a docket, repair its permissions and start again with:"
+)
 
 // exemptNotYetAStore offers the exemption where no docket is at the path yet,
 // so there is no record whose integrity the exemption would be vouching for.
@@ -165,7 +190,7 @@ func DescribeIssues(issues []PermissionIssue) string {
 
 // writeRepair appends the remedy for issues: one chmod for every file whose
 // mode is loose, and a note for each symbolic link, which chmod must not touch.
-func writeRepair(b *strings.Builder, issues []PermissionIssue) {
+func writeRepair(b *strings.Builder, issues []PermissionIssue, lead string) {
 	var repair []string
 	var links []string
 	for _, issue := range issues {
@@ -181,8 +206,7 @@ func writeRepair(b *strings.Builder, issues []PermissionIssue) {
 	// and is not costs more than none, because they act on it, part of it fails,
 	// and the next refusal names a file they believe they repaired.
 	if len(repair) > 0 {
-		fmt.Fprintf(b, " To repair the permissions and start again, run:\n    chmod 0600 %s\n",
-			strings.Join(repair, " "))
+		fmt.Fprintf(b, "%s\n    chmod 0600 %s\n", lead, strings.Join(repair, " "))
 	}
 	for _, link := range links {
 		fmt.Fprintf(b, " %s is a symbolic link and needs replacing by hand with the file it "+
