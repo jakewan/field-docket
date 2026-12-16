@@ -65,7 +65,7 @@ func TestOpenExistingRefusesAnythingButAStore(t *testing.T) {
 		{"a store-shaped database another program has claimed", func(t *testing.T, path string) {
 			closedStoreAt(t, path)
 			rawDatabaseAt(t, path, "PRAGMA application_id = 1196444487")
-		}, "belongs to another program"},
+		}, "another program's application ID"},
 		// A mistyped path can land on a file that is no database at all.
 		{"a file that is not a database", textFileAt, "not an SQLite database"},
 	}

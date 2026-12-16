@@ -32,6 +32,9 @@ func TestMain(m *testing.M) {
 	if path := os.Getenv(envWriterDB); path != "" {
 		os.Exit(runWriterChild(path, os.Getenv(envWriterTag), os.Getenv(envWriterCount)))
 	}
+	if path := os.Getenv(envHoldDB); path != "" {
+		os.Exit(runHoldChild(path))
+	}
 	os.Exit(m.Run())
 }
 

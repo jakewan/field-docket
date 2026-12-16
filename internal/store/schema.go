@@ -238,7 +238,7 @@ func identify(ctx context.Context, tx *sql.Tx, version, appID int) error {
 	case appID == applicationID:
 		return nil
 	case appID != 0:
-		return fmt.Errorf("%w: it belongs to another program (application ID %#x)", ErrNotAStore, appID)
+		return foreignApplicationID(int64(appID))
 	case version == 0:
 		return fmt.Errorf("%w: it has no field-docket schema", ErrNotAStore)
 	case version < 0:

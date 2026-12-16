@@ -31,8 +31,28 @@ func (p PermissionIssue) String() string {
 	return fmt.Sprintf("%s has mode %04o", p.Path, p.Mode.Perm())
 }
 
-// UnsafeStoreError explains why a store carrying these issues is not served,
-// and what to do about it.
+// UnsafeStore is a store path whose files are reachable beyond their owner,
+// with what is known about the file there.
+type UnsafeStore struct {
+	// Path is the store path, as the operator should read it.
+	Path string
+
+	// Header is what ReadHeader concluded about the file at Path.
+	Header HeaderKind
+
+	// HeaderErr is why the header could not be read, for HeaderUnknown.
+	HeaderErr error
+
+	// PathAdvice tells the operator how to check that Path is the store they
+	// meant, in the terms of whatever named it, as a clause beginning with a
+	// lowercase verb. Only the store package's caller knows what named it.
+	PathAdvice string
+
+	Issues []PermissionIssue
+}
+
+// UnsafeStoreError explains why a store path whose files carry these issues is
+// not served, and what to do about it.
 //
 // The message has to carry three things, because the operator sees it in a tool
 // result with nothing else around it. Which files are wrong, so the finding can
@@ -43,23 +63,63 @@ func (p PermissionIssue) String() string {
 // the chmod, and the snapshot that captures the store as it stands for
 // examination first.
 //
-// storePath is the database the issues belong to. The snapshot is offered by
-// that path because the operator may have chosen the store with --store, and a
-// snapshot run without it would copy whichever store its own config or the
-// default names — a different docket, with nothing saying so.
-func UnsafeStoreError(storePath string, issues []PermissionIssue) error {
+// All of that is an account of a docket, and only a header carrying this
+// store's mark shows the file is one. Anything else is said in terms of what
+// the header did show. An unmarked database may be another program's at a
+// mistyped path, where the advice to chmod or exempt a file is advice to change
+// one that is not the operator's to change; but a docket in use carries its mark
+// only in its -wal, so the missing mark is no proof either way and the message
+// gives both readings. An empty file holds no record to have been altered, and
+// files beside a path with no database describe no file at the path.
+//
+// The snapshot is offered by u.Path because the operator may have chosen the
+// store with --store, and a snapshot run without it would copy whichever store
+// its own config or the default names — a different docket, with nothing saying
+// so.
+func UnsafeStoreError(u UnsafeStore) error {
 	var b strings.Builder
-	b.WriteString("this docket is not being served because ")
-	if len(issues) == 1 {
-		b.WriteString("one of its files is reachable by more than its owner: ")
-	} else {
-		b.WriteString("some of its files are reachable by more than their owner: ")
+	single := len(u.Issues) == 1
+	switch {
+	case u.Header == HeaderMarked && single:
+		b.WriteString("this docket is not being served because one of its files is reachable by more than its owner: ")
+	case u.Header == HeaderMarked:
+		b.WriteString("this docket is not being served because some of its files are reachable by more than their owner: ")
+	case u.Header == HeaderAbsent && single:
+		b.WriteString("the store path is not being served because a file beside it is reachable by more than its owner: ")
+	case u.Header == HeaderAbsent:
+		b.WriteString("the store path is not being served because files beside it are reachable by more than their owner: ")
+	case single:
+		b.WriteString("the store path is not being served because a file at it is reachable by more than its owner: ")
+	default:
+		b.WriteString("the store path is not being served because files at it are reachable by more than their owner: ")
 	}
-	for i, issue := range issues {
-		if i > 0 {
-			b.WriteString("; ")
-		}
-		b.WriteString(issue.String())
+	b.WriteString(DescribeIssues(u.Issues))
+	b.WriteString(".")
+
+	switch u.Header {
+	case HeaderEmpty:
+		b.WriteString(" The file is empty, so no store has been made in it yet; one made from it would keep " +
+			"this mode, and so would the -wal and -shm files beside it.")
+		writeRepair(&b, u.Issues)
+		b.WriteString("To serve a store at this path with these permissions, list its path under " +
+			"allow_unsafe_permissions in the config file.")
+		return errors.New(b.String())
+	case HeaderAbsent:
+		b.WriteString(" There is no database at the path itself, only these files beside it, and this " +
+			"server creates its files 0600, so something outside it left them there.")
+		writeRepair(&b, u.Issues)
+		b.WriteString("To serve a store at this path with these permissions, list its path under " +
+			"allow_unsafe_permissions in the config file.")
+		return errors.New(b.String())
+	case HeaderUnmarked:
+		fmt.Fprintf(&b, " Its header does not carry field-docket's application ID. A docket in use, or one "+
+			"copied while in use, can carry it only in its -wal; otherwise it may not be a docket at all, and "+
+			"if the store path names another program's database, the path is what is wrong: %s, and leave "+
+			"this file's permissions alone. If it is a docket:", u.PathAdvice)
+	case HeaderUnknown:
+		fmt.Fprintf(&b, " Its header could not be read (%v), so it may not be a docket at all; if the store "+
+			"path names another program's file, the path is what is wrong: %s, and leave this file's "+
+			"permissions alone. If it is a docket:", u.HeaderErr, u.PathAdvice)
 	}
 
 	// The modes say something happened, not what. This server creates the docket
@@ -68,11 +128,41 @@ func UnsafeStoreError(storePath string, issues []PermissionIssue) error {
 	// 0666 an hour ago. Since the append-only triggers bind callers coming
 	// through this server rather than anything holding the file, that is enough
 	// to put the stored record in question.
-	b.WriteString(". This server creates a docket 0600, so another mode means something " +
+	opening := " This"
+	if u.Header != HeaderMarked {
+		opening = " this"
+	}
+	b.WriteString(opening + " server creates a docket 0600, so another mode means something " +
 		"outside it has touched these files, and a mode carries no history of what it was " +
 		"before. The record may have been modified, not merely read, so the observations " +
 		"already stored cannot be assumed intact.")
+	writeRepair(&b, u.Issues)
 
+	// Deliberately not offered as a way to capture the docket untouched: taking
+	// one opens the store, which creates its -wal/-shm sidecars beside it, and
+	// on a docket written by an older build would bring the schema forward. An
+	// operator wanting an unaltered image should copy the files first.
+	fmt.Fprintf(&b, "To copy the docket before touching it, copy the database and any "+
+		"-wal/-shm files beside it; `field-docket snapshot --store %s <destination>` also works, "+
+		"but it opens the docket to do so. To keep using this docket as it is, list its path under "+
+		"allow_unsafe_permissions in the config file.", shellQuote(u.Path))
+
+	return errors.New(b.String())
+}
+
+// DescribeIssues renders issues for an operator-facing message, one clause
+// each, so every message naming them names them the same way.
+func DescribeIssues(issues []PermissionIssue) string {
+	parts := make([]string, 0, len(issues))
+	for _, issue := range issues {
+		parts = append(parts, issue.String())
+	}
+	return strings.Join(parts, "; ")
+}
+
+// writeRepair appends the remedy for issues: one chmod for every file whose
+// mode is loose, and a note for each symbolic link, which chmod must not touch.
+func writeRepair(b *strings.Builder, issues []PermissionIssue) {
 	var repair []string
 	var links []string
 	for _, issue := range issues {
@@ -88,24 +178,13 @@ func UnsafeStoreError(storePath string, issues []PermissionIssue) error {
 	// and is not costs more than none, because they act on it, part of it fails,
 	// and the next refusal names a file they believe they repaired.
 	if len(repair) > 0 {
-		fmt.Fprintf(&b, " To repair the permissions and start again, run:\n    chmod 0600 %s\n",
+		fmt.Fprintf(b, " To repair the permissions and start again, run:\n    chmod 0600 %s\n",
 			strings.Join(repair, " "))
 	}
 	for _, link := range links {
-		fmt.Fprintf(&b, " %s is a symbolic link and needs replacing by hand with the file it "+
+		fmt.Fprintf(b, " %s is a symbolic link and needs replacing by hand with the file it "+
 			"stands in for; changing its mode would affect whatever it points at instead.\n", link)
 	}
-
-	// Deliberately not offered as a way to capture the docket untouched: taking
-	// one opens the store, which creates its -wal/-shm sidecars beside it, and
-	// on a docket written by an older build would bring the schema forward. An
-	// operator wanting an unaltered image should copy the files first.
-	fmt.Fprintf(&b, "To copy the docket before touching it, copy the database and any "+
-		"-wal/-shm files beside it; `field-docket snapshot --store %s <destination>` also works, "+
-		"but it opens the docket to do so. To keep using this docket as it is, list its path under "+
-		"allow_unsafe_permissions in the config file.", shellQuote(storePath))
-
-	return errors.New(b.String())
 }
 
 // shellQuote renders path as a single shell word.

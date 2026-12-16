@@ -18,10 +18,10 @@ import (
 // corpus they had reason to doubt.
 func TestUnsafeStoreErrorTellsTheOperatorWhatToDo(t *testing.T) {
 	path := "/state/field-docket/field-docket.db"
-	err := UnsafeStoreError(path, []PermissionIssue{
+	err := UnsafeStoreError(UnsafeStore{Path: path, Header: HeaderMarked, Issues: []PermissionIssue{
 		{Path: path, Mode: 0o644},
 		{Path: path + "-wal", Mode: 0o640},
-	})
+	}})
 
 	for _, want := range []struct{ fragment, why string }{
 		{path, "names the offending database"},
@@ -58,7 +58,7 @@ func TestUnsafeStoreErrorRendersOneRunnableRepair(t *testing.T) {
 		{Path: path + "-wal", Mode: 0o644},
 		{Path: path + "-shm", Mode: 0o640},
 	}
-	msg := UnsafeStoreError(path, issues).Error()
+	msg := UnsafeStoreError(UnsafeStore{Path: path, Header: HeaderMarked, Issues: issues}).Error()
 
 	if n := strings.Count(msg, "chmod"); n != 1 {
 		t.Errorf("message names chmod %d times, want one command covering every file:\n%s", n, msg)
@@ -80,7 +80,9 @@ func TestUnsafeStoreErrorRendersOneRunnableRepair(t *testing.T) {
 func TestUnsafeStoreErrorDoesNotSuggestChmodOnASymlink(t *testing.T) {
 	path := "/state/field-docket/field-docket.db"
 	link := path + "-wal"
-	msg := UnsafeStoreError(path, []PermissionIssue{{Path: path, Mode: 0o644}, {Path: link, Symlink: true}}).Error()
+	msg := UnsafeStoreError(UnsafeStore{Path: path, Header: HeaderMarked, Issues: []PermissionIssue{
+		{Path: path, Mode: 0o644}, {Path: link, Symlink: true},
+	}}).Error()
 
 	// Asserted against the repair command rather than the whole message: the
 	// prose does mention chmod, to explain why it is the wrong tool here.

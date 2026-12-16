@@ -59,7 +59,7 @@ func main() {
 	if refusal != nil {
 		log.Printf("field-docket: %v", refusal)
 	} else {
-		st, refusal, err = openServed(ctx, target.path)
+		st, refusal, err = openServed(ctx, target)
 		if err != nil {
 			log.Fatalf("field-docket: %v", err)
 		}
@@ -83,14 +83,52 @@ func main() {
 // that is not a field-docket store comes back as a refusal, not an error: like
 // the permission refusal it is a precondition decided from the file's header
 // and schema, never from an observation, and served through both tools it
-// reaches the calling agent rather than only the client's log.
-func openServed(ctx context.Context, path string) (*store.Store, error, error) {
-	st, err := store.Open(ctx, path)
+// reaches the calling agent rather than only the client's log. The header
+// check in resolveStore refuses what a header alone can show; this refuses what
+// only the schema shows.
+func openServed(ctx context.Context, t storeTarget) (*store.Store, error, error) {
+	st, err := store.Open(ctx, t.path)
 	if errors.Is(err, store.ErrNotAStore) {
-		return nil, fmt.Errorf("the store path holds a file this server will not serve (%w); no schema or application ID was written to it. "+
-			"Check that --store or the config's store names the store you meant", err), nil
+		return nil, t.notAStoreError(err, serveRefusal), nil
 	}
 	return st, nil, err
+}
+
+// How a not-a-store refusal says what is being declined, on each entry point.
+const (
+	serveRefusal    = "this server will not serve"
+	snapshotRefusal = "snapshot will not copy"
+)
+
+// notAStoreError explains a store path holding a file that is not a store.
+//
+// It names the path and what named it, since the likeliest cause is a path
+// that names the wrong file, and says how to check that path in the terms of
+// whatever named it. When the file's modes are also loose it says so: this
+// server never leaves its files that way, so the file may be a docket that
+// something outside it replaced or altered at its own path, and reading the
+// refusal as only a wrong path would leave that docket unexamined.
+func (t storeTarget) notAStoreError(cause error, refusing string) error {
+	note := ""
+	if len(t.issues) > 0 {
+		note = " Its files are also reachable by more than their owner: " + store.DescribeIssues(t.issues) +
+			"; field-docket never leaves its files that way, so if this path is where your docket was, " +
+			"something outside field-docket replaced or altered this file."
+	}
+	return fmt.Errorf("the store path %s (%s) holds a file %s (%w); no schema or application ID was written to it; %s.%s",
+		displayPath(t.path), t.origin(), refusing, cause, t.pathAdvice(), note)
+}
+
+// pathAdvice says how to check that the store path names the store the operator
+// meant, in the terms of whatever named it.
+func (t storeTarget) pathAdvice() string {
+	switch t.source {
+	case sourceFlag:
+		return "check that --store names the store you meant"
+	case sourceConfig:
+		return "check that the store in the config at " + displayPath(t.configPath) + " names the store you meant"
+	}
+	return "nothing named a store, so this is the default location: name the store you meant with --store or with store: in the config"
 }
 
 // storeSource records what named the store path, so a report can tell a store
@@ -131,12 +169,31 @@ type storeTarget struct {
 	// reason to refuse rather than a reason to stop: the two entry points do
 	// different things with it.
 	unusable error
+
+	// notAStore is set when the header of the file at path shows it is not a
+	// store, and holds that reason. It is decided before the permission check
+	// and stands in place of its result: that check's account of a tampered
+	// docket, and its advice to repair or exempt the file, presume a docket.
+	notAStore error
+
+	// header is what the header of the file at path showed, short of refusing
+	// it, and headerErr why it could not be read when it could not. The
+	// permission refusal is worded by them.
+	header    store.HeaderKind
+	headerErr error
+
+	// issues are the store files reachable beyond their owner, whether or not
+	// the operator has exempted them, so a not-a-store refusal can report them.
+	issues []store.PermissionIssue
 }
 
 // refusal is why the store must not be opened, or nil when it may be.
 func (t storeTarget) refusal() error {
 	if t.unnamed != nil {
 		return t.unnamed
+	}
+	if t.notAStore != nil {
+		return t.notAStoreError(t.notAStore, serveRefusal)
 	}
 	return t.unusable
 }
@@ -242,11 +299,33 @@ func resolveStore(ctx context.Context, flags storeFlags) (storeTarget, error) {
 		return storeTarget{}, fmt.Errorf("checking store %s: %w", target.path, serr)
 	}
 
+	// What the file is comes before whether its modes are sound, because the
+	// permission refusal presumes a docket. Only the header is read, without
+	// SQLite, so this alters nothing; and no SQLite connection is open in this
+	// process yet, which store.ReadHeader requires. A header that cannot be read
+	// leaves the permission check to decide, so its refusal still reaches the
+	// agent rather than ending startup with a reason only stderr carries.
+	target.header = store.HeaderAbsent
+	if target.exists {
+		kind, herr := store.ReadHeader(target.path)
+		switch {
+		case errors.Is(herr, store.ErrNotAStore):
+			target.notAStore = herr
+		case herr != nil:
+			target.header, target.headerErr = store.HeaderUnknown, herr
+		default:
+			target.header = kind
+		}
+	}
+
 	issues, err := store.CheckPermissions(target.path)
 	if err != nil {
 		return storeTarget{}, err
 	}
-	if len(issues) == 0 {
+	target.issues = issues
+	// The exemption says a store's loose modes are acceptable, which is no
+	// reason to serve a file that is not a store, so it is not consulted for one.
+	if len(issues) == 0 || target.notAStore != nil {
 		return target, nil
 	}
 
@@ -255,7 +334,13 @@ func resolveStore(ctx context.Context, flags storeFlags) (storeTarget, error) {
 		return storeTarget{}, err
 	}
 	if !exempt {
-		target.unusable = store.UnsafeStoreError(displayPath(target.path), issues)
+		target.unusable = store.UnsafeStoreError(store.UnsafeStore{
+			Path:       displayPath(target.path),
+			Header:     target.header,
+			HeaderErr:  target.headerErr,
+			PathAdvice: target.pathAdvice(),
+			Issues:     issues,
+		})
 	}
 	return target, nil
 }
@@ -353,6 +438,19 @@ func runSnapshot(ctx context.Context, args []string) error {
 			"since snapshotting it would create an empty store and replace the destination with a copy of it",
 			displayPath(target.path), target.origin())
 	}
+	if target.notAStore != nil {
+		return target.notAStoreError(target.notAStore, snapshotRefusal)
+	}
+
+	// OpenExisting rather than Open, because the check above is only a check:
+	// a file that exists can still hold no store (an empty file left by an
+	// interrupted first open), or vanish before the open, and Open would make
+	// either into an empty store whose copy then replaces the destination.
+	st, err := store.OpenExisting(ctx, target.path)
+	if errors.Is(err, store.ErrNotAStore) {
+		return target.notAStoreError(err, snapshotRefusal)
+	}
+
 	// Unlike the serve path, a snapshot of a suspect store still runs. Capturing
 	// it is how an operator gets a copy to examine before deciding whether to
 	// trust the record, and the copy is written at 0600 regardless of the
@@ -362,18 +460,14 @@ func runSnapshot(ctx context.Context, args []string) error {
 	//
 	// Its own wording rather than the served message, which offers taking a
 	// snapshot as the way forward — advice that reads as a loop to someone who
-	// is already taking one.
+	// is already taking one. It follows the open, which is what shows the file
+	// to be a docket; a store that failed to open for another reason, such as a
+	// newer schema, still gets it.
 	if target.unusable != nil {
 		log.Printf("field-docket snapshot: %s is reachable by more than its owner, "+
 			"so the record it holds may have been modified; this copy is consistent but not untouched: taking it opens the docket",
 			target.path)
 	}
-
-	// OpenExisting rather than Open, because the check above is only a check:
-	// a file that exists can still hold no store (an empty file left by an
-	// interrupted first open), or vanish before the open, and Open would make
-	// either into an empty store whose copy then replaces the destination.
-	st, err := store.OpenExisting(ctx, target.path)
 	if err != nil {
 		return err
 	}
