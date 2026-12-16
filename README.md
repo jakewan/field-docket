@@ -16,9 +16,9 @@ field-docket gives a session somewhere to put them. An agent records a short obs
 
 This is the design's load-bearing constraint, and it is enforced structurally rather than by convention.
 
-Recording is append-only and never gated. No stored state can cause a write to be refused, skipped, or silently dropped — a `record_observation` call fails only if its input is malformed, or if the docket itself cannot be served at all (see below). The observation table carries no column referring to any judgment about it, and `BEFORE UPDATE` / `BEFORE DELETE` triggers reject row mutation at the SQL layer.
+Recording is append-only and never gated. No stored state can cause a write to be refused, skipped, or silently dropped — a `record_observation` call fails only if its input is malformed, or if the docket itself cannot be served at all: its files are reachable beyond their owner (see below), or `--require-store` ruled out the only store it could have used (see [Choosing the store](#choosing-the-store)). The observation table carries no column referring to any judgment about it, and `BEFORE UPDATE` / `BEFORE DELETE` triggers reject row mutation at the SQL layer.
 
-What the invariant forbids is a *judgment about the record* deciding whether a write happens. An *environment precondition* — no disk, an unreadable database, a docket whose files something else has touched — is a different thing: the docket is unavailable, and saying so is not deciding what is worth recording.
+What the invariant forbids is a *judgment about the record* deciding whether a write happens. An *environment precondition* — no disk, an unreadable database, a docket whose files something else has touched, a store the operator said not to fall back to — is a different thing: the docket is unavailable, and saying so is not deciding what is worth recording.
 
 The reason is that a store which can decline to record is a store that quietly decides what matters. Evidence collection and evidence evaluation are different acts, and mixing them produces a record shaped by the conclusions it was later used to support.
 
@@ -85,7 +85,7 @@ To go on using a docket as it is, list its path under `allow_unsafe_permissions`
 
 ## Storage
 
-SQLite in WAL mode, at `$XDG_STATE_HOME/field-docket/field-docket.db` (falling back to `~/.local/state`).
+SQLite in WAL mode, by default at `$XDG_STATE_HOME/field-docket/field-docket.db` (falling back to `~/.local/state`). [Choosing the store](#choosing-the-store) covers putting it elsewhere.
 
 WAL is what allows several agent sessions on one machine to read and write the same store concurrently. It relies on shared memory, so the store must live on a local filesystem — placing it on NFS, SMB, or a sync-service folder will corrupt it.
 
@@ -112,6 +112,15 @@ allow_unsafe_permissions:
 
 Resolution order: the `--config` flag, then `$FIELD_DOCKET_CONFIG`, then the XDG path above.
 
+### Choosing the store
+
+The store is the path given by `--store`, else the config's `store`, else the default under `$XDG_STATE_HOME`. A config can be in place and still name no store — for example when a config manager declined to replace a file that sets only other keys — and then the server opens the default store. The store is append-only, so observations written to the wrong one cannot be moved out through the server. Two flags let a client's server registration rule that out:
+
+- `--store <path>` names the store on the command line, ahead of any config. A leading `~` is expanded, because a client that starts the server directly, without a shell, passes it through as written. An empty value is an error rather than a fallback.
+- `--require-store` refuses the default store when neither `--store` nor the config names one. The server still starts, and both tools return the reason, naming the config file it consulted. It suits a registration shared by several machines that each choose their store in their own config.
+
+At startup the server writes one line to stderr naming the store, as an absolute path, and where that path came from. The line reaches the client's server log, not the agent, and it says a store will be created only the first time a path is used: a mistyped path is reported as new once, and as an ordinary store after that. The flags are the guard; the line is for checking.
+
 ## Installing
 
 ```bash
@@ -132,7 +141,7 @@ The code still compiles and runs on Windows, so `go install` works and the permi
 
 ## Backups
 
-`field-docket snapshot <path>` writes a consistent single-file copy of the store, suitable for backup.
+`field-docket snapshot <path>` writes a consistent single-file copy of the store, suitable for backup. It finds the store the way the server does and takes the same `--config`, `--store` and `--require-store` flags. It refuses a store that does not exist rather than creating an empty one, so a mistyped path cannot replace a good backup with an empty copy.
 
 Use it rather than copying the database file directly: a file copy of a live WAL database can capture a mid-transaction state that will not open.
 
