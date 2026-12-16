@@ -36,6 +36,55 @@ func TestConfigDefaultsWhenAbsent(t *testing.T) {
 	}
 }
 
+// TestConfigReportsWhereItLooked pins what a caller needs to explain a store it
+// did not expect: which file was consulted and whether one was there. An
+// operator whose shell and MCP client disagree about XDG_CONFIG_HOME has a
+// correct config that the server never read, and a message that cannot say
+// where the server looked leaves them nothing to diagnose with.
+func TestConfigReportsWhereItLooked(t *testing.T) {
+	xdg := t.TempDir()
+	present := writeConfig(t, t.TempDir(), "allow_unsafe_permissions: []\n")
+	xdgDefault := filepath.Join(xdg, "field-docket", "config.yml")
+
+	tests := []struct {
+		name      string
+		override  string
+		seedXDG   bool
+		wantPath  string
+		wantFound bool
+	}{
+		{"named config that exists", present, false, present, true},
+		{"default config that exists", "", true, xdgDefault, true},
+		{"default config that is absent", "", false, xdgDefault, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("XDG_CONFIG_HOME", xdg)
+			t.Setenv("FIELD_DOCKET_CONFIG", "")
+			if tt.seedXDG {
+				writeConfig(t, filepath.Dir(xdgDefault), "store: /from/xdg.db\n")
+				t.Cleanup(func() {
+					if err := os.Remove(xdgDefault); err != nil {
+						t.Errorf("remove seeded default config: %v", err)
+					}
+				})
+			}
+
+			cfg, err := Load(context.Background(), tt.override)
+			if err != nil {
+				t.Fatalf("load: %v", err)
+			}
+			if cfg.Path != tt.wantPath {
+				t.Errorf("path = %q, want %q", cfg.Path, tt.wantPath)
+			}
+			if cfg.Found != tt.wantFound {
+				t.Errorf("found = %v, want %v", cfg.Found, tt.wantFound)
+			}
+		})
+	}
+}
+
 func TestConfigResolvesStorePathPrecedence(t *testing.T) {
 	xdg := t.TempDir()
 	envDir := t.TempDir()

@@ -13,6 +13,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/jakewan/field-docket/internal/config"
 	"github.com/jakewan/field-docket/internal/server"
@@ -38,23 +39,25 @@ func main() {
 		return
 	}
 
-	configPath, err := parseConfigFlag(os.Args[1:])
+	flags, err := parseServeFlags(os.Args[1:])
 	if err != nil {
 		log.Fatalf("field-docket: %v", err)
 	}
 
-	target, err := resolveStore(ctx, configPath)
+	target, err := resolveStore(ctx, flags)
 	if err != nil {
 		log.Fatalf("field-docket: %v", err)
 	}
+	log.Printf("field-docket: %s", target.report())
 
 	// A store that should not be served is not opened at all, and the server is
 	// started anyway so it can say why. Exiting here instead would put the whole
 	// explanation on stderr, which a client captures to a log file — leaving the
 	// calling agent to see nothing but two missing tools.
+	refusal := target.refusal()
 	var st *store.Store
-	if target.unusable != nil {
-		log.Printf("field-docket: %v", target.unusable)
+	if refusal != nil {
+		log.Printf("field-docket: %v", refusal)
 	} else {
 		st, err = store.Open(ctx, target.path)
 		if err != nil {
@@ -67,15 +70,43 @@ func main() {
 		}()
 	}
 
-	if rerr := run(ctx, server.New(st, target.unusable), &mcp.StdioTransport{}); rerr != nil {
+	if rerr := run(ctx, server.New(st, refusal), &mcp.StdioTransport{}); rerr != nil {
 		log.Fatalf("mcp server: %v", rerr)
 	}
 }
 
-// storeTarget is where the store lives, and why it should not be served if it
-// should not be.
+// storeSource records what named the store path, so a report can tell a store
+// the operator chose from one the server fell back to.
+type storeSource string
+
+const (
+	sourceFlag    storeSource = "flag"
+	sourceConfig  storeSource = "config"
+	sourceDefault storeSource = "default"
+)
+
+// storeTarget is where the store lives, how that was decided, and why it
+// should not be served if it should not be.
 type storeTarget struct {
-	path string
+	path   string
+	source storeSource
+
+	// configPath is the config file consulted and configFound whether one was
+	// there, kept so a report or refusal can say where the server looked.
+	configPath  string
+	configFound bool
+
+	// exists records whether anything was at path when it was resolved.
+	// Opening creates a store that is absent, so this is the last point at
+	// which a mistyped path can be told apart from the intended store.
+	exists bool
+
+	// unnamed is set when --require-store was given and nothing named the
+	// store, so resolution reached the default. It is decided before the
+	// permission check and stands in place of its result, because that check's
+	// advice — exempt the store — is the wrong repair for a store the operator
+	// has ruled out.
+	unnamed error
 
 	// unusable is set when the store's files are reachable beyond their owner
 	// and the operator has not said that is acceptable for this store. It is a
@@ -84,46 +115,129 @@ type storeTarget struct {
 	unusable error
 }
 
+// refusal is why the store must not be opened, or nil when it may be.
+func (t storeTarget) refusal() error {
+	if t.unnamed != nil {
+		return t.unnamed
+	}
+	return t.unusable
+}
+
+// origin says what named the store path, in the words a report or refusal
+// puts in front of an operator.
+func (t storeTarget) origin() string {
+	switch {
+	case t.source == sourceFlag:
+		return "named by --store"
+	case t.source == sourceConfig:
+		return "named by the config at " + t.configPath
+	case t.configFound:
+		return "the default location; the config at " + t.configPath + " names no store"
+	default:
+		return "the default location; there is no config file at " + t.configPath
+	}
+}
+
+// absPath is the store path made absolute for display. A relative path
+// resolves against whatever directory the client started the server in, so
+// the spelling the operator wrote does not say which file was meant.
+func (t storeTarget) absPath() string {
+	if abs, err := filepath.Abs(t.path); err == nil {
+		return abs
+	}
+	return t.path
+}
+
+// report is the startup line naming the store and where its path came from.
+//
+// It exists because a fallback to the default store is otherwise silent. It is
+// visibility rather than a guard: stderr reaches the client's server log, not
+// the agent, and a mistyped path is reported as about to be created only on
+// its first use — after that a store exists there like any other.
+func (t storeTarget) report() string {
+	line := fmt.Sprintf("store %s (%s)", t.absPath(), t.origin())
+	switch {
+	case t.refusal() != nil:
+		return line + ", not opened"
+	case !t.exists:
+		return line + ", which does not exist yet and will be created"
+	}
+	return line
+}
+
 // resolveStore resolves the store location and decides whether it can be served.
 //
-// Config supplies the path when it names one; otherwise the XDG default
-// applies. Resolving that default lives here rather than in the config package
-// so config stays ignorant of the store.
+// --store supplies the path when given, then the config when it names one;
+// otherwise the XDG default applies. Resolving that default lives here rather
+// than in the config package so config stays ignorant of the store.
 //
 // The permission check runs before anything opens the store, which is what lets
 // the serve path decline without touching it — opening in WAL mode creates the
 // -wal and -shm sidecars, and a store whose provenance is in question should not
 // be altered by the program that noticed.
-func resolveStore(ctx context.Context, configPath string) (storeTarget, error) {
-	cfg, err := config.Load(ctx, configPath)
+func resolveStore(ctx context.Context, flags storeFlags) (storeTarget, error) {
+	cfg, err := config.Load(ctx, flags.config)
 	if err != nil {
 		return storeTarget{}, err
 	}
 
-	path := cfg.Store
-	if path == "" {
-		path, err = store.DefaultPath()
+	target := storeTarget{configPath: cfg.Path, configFound: cfg.Found}
+	switch {
+	case flags.store != "":
+		target.path, target.source = flags.store, sourceFlag
+	case cfg.Store != "":
+		target.path, target.source = cfg.Store, sourceConfig
+	default:
+		target.path, err = store.DefaultPath()
 		if err != nil {
 			return storeTarget{}, err
 		}
+		target.source = sourceDefault
 	}
 
-	issues, err := store.CheckPermissions(path)
+	if _, serr := os.Stat(target.path); serr == nil {
+		target.exists = true
+	} else if !errors.Is(serr, os.ErrNotExist) {
+		return storeTarget{}, fmt.Errorf("checking store %s: %w", target.path, serr)
+	}
+
+	// A named config that has lost its store line loads cleanly, so this is the
+	// one point at which the fallback can be refused.
+	if target.source == sourceDefault && flags.requireStore {
+		target.unnamed = unnamedStoreError(target)
+		return target, nil
+	}
+
+	issues, err := store.CheckPermissions(target.path)
 	if err != nil {
 		return storeTarget{}, err
 	}
 	if len(issues) == 0 {
-		return storeTarget{path: path}, nil
+		return target, nil
 	}
 
-	exempt, err := allowlisted(path, cfg.AllowUnsafePermissions)
+	exempt, err := allowlisted(target.path, cfg.AllowUnsafePermissions)
 	if err != nil {
 		return storeTarget{}, err
 	}
-	if exempt {
-		return storeTarget{path: path}, nil
+	if !exempt {
+		target.unusable = store.UnsafeStoreError(issues)
 	}
-	return storeTarget{path: path, unusable: store.UnsafeStoreError(issues)}, nil
+	return target, nil
+}
+
+// unnamedStoreError explains a --require-store refusal. It names where the
+// server looked for a store, since the likeliest cause is a config the
+// operator believes is in place: one missing its store line, or one the
+// client reads from a different location than the operator's shell does.
+func unnamedStoreError(t storeTarget) error {
+	looked := "the config at " + t.configPath + " sets no store"
+	if !t.configFound {
+		looked = "there is no config file at " + t.configPath
+	}
+	return fmt.Errorf("--require-store is set, but nothing names the store: --store was not passed and %s, "+
+		"so the server would fall back to the default store %s; name the store with store: in the config or with --store",
+		looked, t.path)
 }
 
 // allowlisted reports whether any entry names the same file as path.
@@ -167,12 +281,12 @@ func allowlisted(path string, entries []string) (bool, error) {
 // restorable.
 func runSnapshot(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("snapshot", flag.ContinueOnError)
-	configPath := fs.String("config", "", "path to the config file")
+	flags := addStoreFlags(fs)
 	fs.Usage = func() {
 		// If the usage stream is unwritable there is nothing useful to do about
 		// it and nothing gained by printing the flag defaults into it either, so
 		// the error short-circuits rather than being discarded.
-		if _, werr := fmt.Fprintln(fs.Output(), "usage: field-docket snapshot [--config path] <destination>"); werr != nil {
+		if _, werr := fmt.Fprintln(fs.Output(), "usage: field-docket snapshot [--config path] [--store path] [--require-store] <destination>"); werr != nil {
 			return
 		}
 		fs.PrintDefaults()
@@ -185,9 +299,21 @@ func runSnapshot(ctx context.Context, args []string) error {
 		return errors.New("expected exactly one destination path")
 	}
 
-	target, err := resolveStore(ctx, *configPath)
+	target, err := resolveStore(ctx, *flags)
 	if err != nil {
 		return err
+	}
+	// There are no tools here to carry a refusal, so it is the command's error.
+	if target.unnamed != nil {
+		return target.unnamed
+	}
+	// Opening an absent store creates an empty one, and the snapshot would then
+	// replace whatever is at the destination — commonly the last good backup —
+	// with a copy of it.
+	if !target.exists {
+		return fmt.Errorf("no store exists at %s (%s); nothing was written, "+
+			"since snapshotting it would create an empty store and replace the destination with a copy of it",
+			target.absPath(), target.origin())
 	}
 	// Unlike the serve path, a snapshot of a suspect store still runs. Capturing
 	// it is how an operator gets a copy to examine before deciding whether to
@@ -218,7 +344,43 @@ func runSnapshot(ctx context.Context, args []string) error {
 	return st.Snapshot(ctx, fs.Arg(0))
 }
 
-// parseConfigFlag extracts --config from args, rejecting anything left over.
+// storeFlags are the command-line flags that decide which store is opened.
+type storeFlags struct {
+	config       string
+	store        string
+	requireStore bool
+}
+
+// addStoreFlags registers the store-selecting flags on fs. The server and
+// snapshot both use it, so the two cannot come to resolve the store
+// differently.
+//
+// An explicitly blank --store is an error rather than an absent flag. It is
+// what a client registration rendering an unset variable produces, and
+// treating it as absent would send the server to the config's store or the
+// default without a word — the silent fallback the flag exists to rule out.
+func addStoreFlags(fs *flag.FlagSet) *storeFlags {
+	f := &storeFlags{}
+	fs.StringVar(&f.config, "config", "", "path to the config file")
+	fs.Func("store", "path to the store, taking precedence over the config's store and the default", func(v string) error {
+		trimmed := strings.TrimSpace(v)
+		if trimmed == "" {
+			return errors.New("blank; pass a store path or omit --store")
+		}
+		expanded, err := config.ExpandTilde(trimmed, "--store path")
+		if err != nil {
+			return err
+		}
+		f.store = expanded
+		return nil
+	})
+	fs.BoolVar(&f.requireStore, "require-store", false,
+		"refuse the default store unless --store or the config names a store")
+	return f
+}
+
+// parseServeFlags extracts the server's flags from args, rejecting anything
+// left over.
 //
 // A leftover argument is how a mistyped subcommand arrives: it does not match
 // the snapshot dispatch in main, so it falls through to here, and accepting it
@@ -228,16 +390,16 @@ func runSnapshot(ctx context.Context, args []string) error {
 // It uses its own FlagSet rather than the package-level flag functions so this
 // stays a pure function over its arguments and can be exercised directly,
 // without a test mutating global flag state or os.Args.
-func parseConfigFlag(args []string) (string, error) {
+func parseServeFlags(args []string) (storeFlags, error) {
 	fs := flag.NewFlagSet("field-docket", flag.ContinueOnError)
-	path := fs.String("config", "", "path to the config file")
+	flags := addStoreFlags(fs)
 	if err := fs.Parse(args); err != nil {
-		return "", err
+		return storeFlags{}, err
 	}
 	if fs.NArg() != 0 {
-		return "", fmt.Errorf("unexpected argument %q (the only subcommand is snapshot)", fs.Arg(0))
+		return storeFlags{}, fmt.Errorf("unexpected argument %q (the only subcommand is snapshot)", fs.Arg(0))
 	}
-	return *path, nil
+	return *flags, nil
 }
 
 // run serves until the peer disconnects, treating a clean shutdown as success.

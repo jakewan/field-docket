@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -11,44 +12,75 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func TestParseConfigFlag(t *testing.T) {
+func TestParseServeFlags(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
 	tests := []struct {
 		name string
 		args []string
-		want string
+		want storeFlags
 	}{
-		{"absent", nil, ""},
-		{"separate value", []string{"--config", "/tmp/config.yml"}, "/tmp/config.yml"},
-		{"joined value", []string{"--config=/tmp/config.yml"}, "/tmp/config.yml"},
-		{"single dash", []string{"-config", "/tmp/config.yml"}, "/tmp/config.yml"},
+		{"absent", nil, storeFlags{}},
+		{"config, separate value", []string{"--config", "/tmp/config.yml"}, storeFlags{config: "/tmp/config.yml"}},
+		{"config, joined value", []string{"--config=/tmp/config.yml"}, storeFlags{config: "/tmp/config.yml"}},
+		{"config, single dash", []string{"-config", "/tmp/config.yml"}, storeFlags{config: "/tmp/config.yml"}},
+		{"store", []string{"--store", "/tmp/docket.db"}, storeFlags{store: "/tmp/docket.db"}},
+		{"store is trimmed", []string{"--store", "  /tmp/docket.db "}, storeFlags{store: "/tmp/docket.db"}},
+		// An MCP client starts the server without a shell, so nothing else
+		// expands the ~ an operator writes into a registration.
+		{"store with a leading tilde", []string{"--store", "~/dockets/work.db"}, storeFlags{store: filepath.Join(home, "dockets", "work.db")}},
+		{"require-store", []string{"--require-store"}, storeFlags{requireStore: true}},
+		{
+			"all three",
+			[]string{"--config", "/tmp/config.yml", "--store", "/tmp/docket.db", "--require-store"},
+			storeFlags{config: "/tmp/config.yml", store: "/tmp/docket.db", requireStore: true},
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := parseConfigFlag(tt.args)
+			got, err := parseServeFlags(tt.args)
 			if err != nil {
 				t.Fatalf("parse: %v", err)
 			}
 			if got != tt.want {
-				t.Errorf("config = %q, want %q", got, tt.want)
+				t.Errorf("flags = %+v, want %+v", got, tt.want)
 			}
 		})
 	}
 }
 
-func TestParseConfigFlagRejectsUnknownFlags(t *testing.T) {
-	if _, err := parseConfigFlag([]string{"--nonsense"}); err == nil {
+// TestParseServeFlagsRejectsABlankStore covers a registration that passes
+// --store with nothing in it, as a template rendering an unset variable does.
+// Treating that as absent would send the server to the config's store or the
+// default without a word, which is the silent fallback --store exists to rule
+// out; an explicitly empty value has no meaning that would justify it.
+func TestParseServeFlagsRejectsABlankStore(t *testing.T) {
+	for _, args := range [][]string{
+		{"--store", ""},
+		{"--store="},
+		{"--store", "   "},
+	} {
+		if _, err := parseServeFlags(args); err == nil {
+			t.Errorf("blank store %q was accepted", args)
+		}
+	}
+}
+
+func TestParseServeFlagsRejectsUnknownFlags(t *testing.T) {
+	if _, err := parseServeFlags([]string{"--nonsense"}); err == nil {
 		t.Fatal("an unknown flag was accepted")
 	}
 }
 
-// TestParseConfigFlagRejectsPositionalArguments covers the operator-mistake case
+// TestParseServeFlagsRejectsPositionalArguments covers the operator-mistake case
 // the snapshot dispatch in main lets through: a mistyped subcommand does not
 // match "snapshot", so it arrives here, and a parser that ignores leftover
 // arguments would start a server instead — doing nothing the operator asked for
 // and saying nothing about it. runSnapshot already rejects a wrong argument
 // count; this holds the server path to the same contract.
-func TestParseConfigFlagRejectsPositionalArguments(t *testing.T) {
+func TestParseServeFlagsRejectsPositionalArguments(t *testing.T) {
 	tests := []struct {
 		name string
 		args []string
@@ -59,7 +91,7 @@ func TestParseConfigFlagRejectsPositionalArguments(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, err := parseConfigFlag(tt.args); err == nil {
+			if _, err := parseServeFlags(tt.args); err == nil {
 				t.Fatalf("positional arguments %q were accepted", tt.args)
 			}
 		})
