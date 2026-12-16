@@ -16,7 +16,7 @@ field-docket gives a session somewhere to put them. An agent records a short obs
 
 This is the design's load-bearing constraint, and it is enforced structurally rather than by convention.
 
-Recording is append-only and never gated. No stored state can cause a write to be refused, skipped, or silently dropped — a `record_observation` call fails only if its input is malformed, or if the docket itself cannot be served at all: its files are reachable beyond their owner (see below), or `--require-store` ruled out the only store it could have used (see [Choosing the store](#choosing-the-store)). The observation table carries no column referring to any judgment about it, and `BEFORE UPDATE` / `BEFORE DELETE` triggers reject row mutation at the SQL layer.
+Recording is append-only and never gated. No stored state can cause a write to be refused, skipped, or silently dropped — a `record_observation` call fails only if its input is malformed, or if the docket itself cannot be served at all — for example because its files are reachable beyond their owner (see below), or because `--require-store` ruled out the only store it could have used (see [Choosing the store](#choosing-the-store)). The observation table carries no column referring to any judgment about it, and `BEFORE UPDATE` / `BEFORE DELETE` triggers reject row mutation at the SQL layer.
 
 What the invariant forbids is a *judgment about the record* deciding whether a write happens. An *environment precondition* — no disk, an unreadable database, a docket whose files something else has touched, a store the operator said not to fall back to — is a different thing: the docket is unavailable, and saying so is not deciding what is worth recording.
 
@@ -66,7 +66,7 @@ Observation text is free-form and written by an agent from session context, whic
 
 **Redaction is deliberate and out-of-band.** The append-only triggers block deletion for every in-band caller, so removing an observation means dropping the triggers from a `sqlite3` session, deleting the row, and recreating them. That friction is intentional — it makes redaction a considered act rather than an available one — but it means a leaked secret has a known remedy.
 
-The store is created mode `0600` inside a `0700` directory, and it is not encrypted at rest.
+The store is created mode `0600`, in a directory created `0700` when field-docket has to create it, and it is not encrypted at rest.
 
 **A docket whose files are reachable by anyone else is not served.** At startup field-docket checks the database and, when they exist, its `-wal`, `-shm`, and `-journal` sidecars; if any of them carries a group or other permission bit, both tools refuse and say why. The reason is not only that someone could read the docket. field-docket creates a docket `0600`, so any other mode means something outside it has touched the files — and a mode carries no history of what it was before, so one that is `0644` now may have been `0666` earlier. The append-only triggers bind callers coming through this server, not anything else holding the file, so a docket in that state may no longer be the record it appears to be.
 
@@ -116,7 +116,7 @@ Resolution order: the `--config` flag, then `$FIELD_DOCKET_CONFIG`, then the XDG
 
 The store is the path given by `--store`, else the config's `store`, else the default under `$XDG_STATE_HOME`. A config can be in place and still name no store — for example when a config manager declined to replace a file that sets only other keys — and then the server opens the default store. The store is append-only, so observations written to the wrong one cannot be moved out through the server. Two flags let a client's server registration rule that out:
 
-- `--store <path>` names the store on the command line, ahead of any config. A leading `~` is expanded, because a client that starts the server directly, without a shell, passes it through as written. An empty value is an error rather than a fallback.
+- `--store <path>` names the store on the command line, ahead of any config. A leading `~` is expanded, because a client that starts the server directly, without a shell, passes it through as written. An empty value is an error rather than a fallback, and so is one beginning with a dash, which is what a shell leaves when it drops an unset variable and the next flag takes its place; write such a path as `./-name`.
 - `--require-store` refuses the default store when neither `--store` nor the config names one. The server still starts, and both tools return the reason, naming the config file it consulted. It suits a registration shared by several machines that each choose their store in their own config.
 
 At startup the server writes one line to stderr naming the store, as an absolute path, and where that path came from. The line reaches the client's server log, not the agent, and it says a store will be created only the first time a path is used: a mistyped path is reported as new once, and as an ordinary store after that. The flags are the guard; the line is for checking.
@@ -141,7 +141,7 @@ The code still compiles and runs on Windows, so `go install` works and the permi
 
 ## Backups
 
-`field-docket snapshot <path>` writes a consistent single-file copy of the store, suitable for backup. It finds the store the way the server does and takes the same `--config`, `--store` and `--require-store` flags. It refuses a store that does not exist rather than creating an empty one, so a mistyped path cannot replace a good backup with an empty copy.
+`field-docket snapshot <path>` writes a consistent single-file copy of the store, suitable for backup. It finds the store the way the server does and takes the same `--config`, `--store` and `--require-store` flags. It refuses a path where no store exists rather than creating an empty one there and copying that over the destination. That catches a mistyped path only until something opens it: once a server has started on the same typo, a store exists there and is snapshotted like any other.
 
 Use it rather than copying the database file directly: a file copy of a live WAL database can capture a mid-transaction state that will not open.
 
