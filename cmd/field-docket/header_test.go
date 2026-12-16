@@ -490,7 +490,10 @@ func TestSnapshotWarnsWithoutClaimingACopyItDidNotTake(t *testing.T) {
 	if !strings.Contains(log, "reachable by more than its owner") {
 		t.Errorf("the permission finding was not reported; the log read:\n%s", log)
 	}
-	for _, claim := range []string{"this copy is", "may have been modified"} {
+	// Nor does it say the file may not be a docket: a docket with a newer
+	// schema fails to open after being recognized as one, and the open's own
+	// error, returned beside this, says which failure it was.
+	for _, claim := range []string{"this copy is", "may have been modified", "whether it holds a docket"} {
 		if strings.Contains(log, claim) {
 			t.Errorf("the log says %q of a source that was never opened:\n%s", claim, log)
 		}
