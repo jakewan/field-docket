@@ -236,7 +236,7 @@ func unnamedStoreError(t storeTarget) error {
 		looked = "there is no config file at " + t.configPath
 	}
 	return fmt.Errorf("--require-store is set, but nothing names the store: --store was not passed and %s, "+
-		"so the server would fall back to the default store %s; name the store with store: in the config or with --store",
+		"so it would fall back to the default store %s; name the store with store: in the config or with --store",
 		looked, t.path)
 }
 
