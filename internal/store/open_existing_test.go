@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -31,16 +33,15 @@ func TestOpenExistingRefusesAnythingButAStore(t *testing.T) {
 		}, "not a field-docket store"},
 		// A mistyped path that lands on another program's database.
 		{"another program's database", func(t *testing.T, path string) {
-			db, err := sql.Open("sqlite", path)
-			if err != nil {
-				t.Fatalf("open foreign database: %v", err)
-			}
-			if _, eerr := db.ExecContext(context.Background(), "CREATE TABLE notes (body TEXT)"); eerr != nil {
-				t.Fatalf("create foreign table: %v", eerr)
-			}
-			if cerr := db.Close(); cerr != nil {
-				t.Fatalf("close foreign database: %v", cerr)
-			}
+			foreignDatabaseAt(t, path, 0)
+		}, "not a field-docket store"},
+		// Schema versions are small integers every program numbers from one, so
+		// a version that matches this store's is no evidence it is a store.
+		{"another program's database at a store's version", func(t *testing.T, path string) {
+			foreignDatabaseAt(t, path, schemaVersion)
+		}, "not a field-docket store"},
+		{"another program's database at an older store's version", func(t *testing.T, path string) {
+			foreignDatabaseAt(t, path, 1)
 		}, "not a field-docket store"},
 	}
 
@@ -168,5 +169,83 @@ func TestOpenExistingOpensRealStores(t *testing.T) {
 				t.Errorf("store holds %d observations, want %d", page.Total, tt.want)
 			}
 		})
+	}
+}
+
+// foreignDatabaseAt writes a SQLite database another program might keep, with
+// its own table and the given schema version.
+func foreignDatabaseAt(t *testing.T, path string, version int) {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("open foreign database: %v", err)
+	}
+	defer func() {
+		if cerr := db.Close(); cerr != nil {
+			t.Fatalf("close foreign database: %v", cerr)
+		}
+	}()
+	for _, stmt := range []string{
+		"CREATE TABLE notes (body TEXT)",
+		"INSERT INTO notes VALUES ('not an observation')",
+		"PRAGMA user_version = " + strconv.Itoa(version),
+	} {
+		if _, eerr := db.ExecContext(context.Background(), stmt); eerr != nil {
+			t.Fatalf("%s: %v", stmt, eerr)
+		}
+	}
+}
+
+// TestSnapshotCopiesOnlyAStore covers the source changing between the open and
+// the copy. The copy runs on a connection the open did not check, so a path
+// whose directory is a symbolic link can be re-pointed in between at another
+// program's database of the same name, and that database would replace the
+// destination — usually the previous good backup.
+func TestSnapshotCopiesOnlyAStore(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symbolic links need privileges on Windows")
+	}
+	root := t.TempDir()
+	real, other := filepath.Join(root, "real"), filepath.Join(root, "other")
+	for _, d := range []string{real, other} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatalf("create %s: %v", d, err)
+		}
+	}
+	closedStoreAt(t, filepath.Join(real, "field-docket.db"))
+	foreignDatabaseAt(t, filepath.Join(other, "field-docket.db"), schemaVersion)
+	link := filepath.Join(root, "current")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatalf("link to the store: %v", err)
+	}
+
+	ctx := context.Background()
+	st, err := OpenExisting(ctx, filepath.Join(link, "field-docket.db"))
+	if err != nil {
+		t.Fatalf("OpenExisting: %v", err)
+	}
+	t.Cleanup(func() {
+		if cerr := st.Close(); cerr != nil {
+			t.Errorf("close: %v", cerr)
+		}
+	})
+
+	if err := os.Remove(link); err != nil {
+		t.Fatalf("remove link: %v", err)
+	}
+	if err := os.Symlink(other, link); err != nil {
+		t.Fatalf("re-point link: %v", err)
+	}
+
+	dest := filepath.Join(t.TempDir(), "backup.db")
+	previous := []byte("the previous good backup")
+	if err := os.WriteFile(dest, previous, 0o600); err != nil {
+		t.Fatalf("seed destination: %v", err)
+	}
+	if err := st.Snapshot(ctx, dest); err == nil || !strings.Contains(err.Error(), "not a field-docket store") {
+		t.Errorf("snapshot = %v, want a refusal saying the copy is not a store", err)
+	}
+	if got, rerr := os.ReadFile(dest); rerr != nil || !bytes.Equal(got, previous) {
+		t.Errorf("the previous backup was replaced (read error %v)", rerr)
 	}
 }

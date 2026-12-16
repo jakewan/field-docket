@@ -709,6 +709,15 @@ func (s *Store) Snapshot(ctx context.Context, dest string) (err error) {
 		return fmt.Errorf("writing snapshot: %w", verr)
 	}
 
+	// The copy is checked, not only the source, because the two are read on
+	// different connections: the read handle opens the path afresh when the
+	// copy runs, so a source replaced since the store was opened — a
+	// re-pointed directory link, say — is what VACUUM INTO copies. Checking
+	// the bytes about to replace dest covers that window whatever opened it.
+	if cerr := checkCopy(ctx, tmpPath); cerr != nil {
+		return cerr
+	}
+
 	// The mode is not inherited from the source: VACUUM INTO opens its
 	// destination as a main database, which SQLite creates at its own default
 	// rather than at the source's mode — unlike the -wal/-shm sidecars, which do
@@ -721,6 +730,36 @@ func (s *Store) Snapshot(ctx context.Context, dest string) (err error) {
 	}
 	if rerr := os.Rename(tmpPath, dest); rerr != nil {
 		return fmt.Errorf("moving snapshot into place: %w", rerr)
+	}
+	return nil
+}
+
+// checkCopy refuses a snapshot copy that is not a docket, before it can
+// replace the destination.
+//
+// The copy is opened immutable and read-only: it is a file this process has
+// just written and nothing else holds, so SQLite needs no locks and creates no
+// sidecars beside it in the staging directory.
+func checkCopy(ctx context.Context, path string) (err error) {
+	db, err := sql.Open("sqlite", "file:"+uriPath(path)+"?mode=ro&immutable=1")
+	if err != nil {
+		return fmt.Errorf("opening snapshot copy: %w", err)
+	}
+	defer func() {
+		if cerr := db.Close(); cerr != nil {
+			err = errors.Join(err, fmt.Errorf("closing snapshot copy: %w", cerr))
+		}
+	}()
+	var version int
+	if verr := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); verr != nil {
+		return fmt.Errorf("reading snapshot copy's schema version: %w", verr)
+	}
+	has, herr := holdsObservations(ctx, db)
+	if herr != nil {
+		return fmt.Errorf("checking snapshot copy: %w", herr)
+	}
+	if version == 0 || !has {
+		return fmt.Errorf("checking snapshot copy, which is %w; the source changed after it was opened, and the destination was left as it was", errNotAStore)
 	}
 	return nil
 }

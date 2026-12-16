@@ -130,8 +130,20 @@ func migrate(ctx context.Context, db *sql.DB, existing bool) (err error) {
 	// about a column this binary has never heard of. Reachable in normal use: a
 	// store outlives the binaries that open it, and an older copy lingering in
 	// ~/.local/bin can be launched against a store a newer one has migrated.
-	if existing && current == 0 {
-		return errNotAStore
+	// Checked before any migration step runs, so a database another program
+	// keeps is refused untouched. The version alone is no evidence: every
+	// program numbers its schema from one.
+	if existing {
+		if current == 0 {
+			return errNotAStore
+		}
+		has, herr := holdsObservations(ctx, tx)
+		if herr != nil {
+			return herr
+		}
+		if !has {
+			return errNotAStore
+		}
 	}
 	if current > schemaVersion {
 		return fmt.Errorf(
@@ -164,4 +176,22 @@ func migrate(ctx context.Context, db *sql.DB, existing bool) (err error) {
 		return fmt.Errorf("committing schema migration: %w", cerr)
 	}
 	return nil
+}
+
+// rowQueryer is what holdsObservations needs, satisfied by both a transaction
+// and a connection pool.
+type rowQueryer interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// holdsObservations reports whether db has this store's observation table,
+// the evidence that a database is a docket rather than one that merely shares
+// a schema version number with it.
+func holdsObservations(ctx context.Context, db rowQueryer) (bool, error) {
+	var n int
+	if err := db.QueryRowContext(ctx,
+		`SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'observation'`).Scan(&n); err != nil {
+		return false, fmt.Errorf("reading schema: %w", err)
+	}
+	return n == 1, nil
 }
