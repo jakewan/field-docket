@@ -242,14 +242,21 @@ func dsn(path string, writable, existing bool) string {
 // Everything else that touches the store — the permission check, file creation,
 // the startup report — acts on the path as written, so the URI must name that
 // same file. SQLite decodes %HH escapes in a URI's path, ends the path at ? or #
-// (https://sqlite.org/uri.html), and reads a leading // as an authority; the
-// driver also splits the DSN at its first ? to find its own parameters. Left
-// unescaped, any of those would open a different file from the one checked,
-// and the observations would go there instead.
+// (https://sqlite.org/uri.html), reads a leading // as an authority, and reads
+// the bare name :memory: as an in-memory database; the driver also splits the
+// DSN at its first ? to find its own parameters. Left unescaped, any of those
+// would open something other than the file checked, and the observations
+// would go there instead.
 func uriPath(path string) string {
 	escaped := strings.NewReplacer("%", "%25", "?", "%3F", "#", "%23").Replace(path)
 	if strings.HasPrefix(escaped, "//") {
 		escaped = "/%2F" + escaped[2:]
+	}
+	// SQLite reads this exact name as its private in-memory database rather
+	// than a file; spelled as a path into the working directory, it names the
+	// file Open created.
+	if escaped == ":memory:" {
+		escaped = "./:memory:"
 	}
 	return escaped
 }

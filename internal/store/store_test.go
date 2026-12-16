@@ -295,6 +295,27 @@ func TestOpenUsesTheFileItWasGiven(t *testing.T) {
 	}
 }
 
+// TestOpenUsesAFileNamedLikeSQLitesMemoryDatabase covers the one relative name
+// SQLite reserves: ":memory:" is its private in-memory database, so a store
+// named that would take records that vanish on close, while the file created
+// and reported beside it stayed empty.
+func TestOpenUsesAFileNamedLikeSQLitesMemoryDatabase(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	closedStoreAt(t, ":memory:")
+
+	if _, err := os.Stat(filepath.Join(dir, ":memory:")); err != nil {
+		t.Fatalf("no file named :memory: was created: %v", err)
+	}
+	page, err := openAt(t, ":memory:").List(context.Background(), Filter{})
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if page.Total != 1 {
+		t.Errorf("reopening :memory: finds %d observations, want the 1 recorded there", page.Total)
+	}
+}
+
 // TestURIPathKeepsALeadingDoubleSlashAPath covers the one case the spec above
 // cannot reach through a temporary directory: a path beginning with //, which a
 // URI would read as naming a host rather than a file.
