@@ -101,15 +101,13 @@ func UnsafeStoreError(u UnsafeStore) error {
 		b.WriteString(" The file is empty, so no store has been made in it yet; one made from it would keep " +
 			"this mode, and so would the -wal and -shm files beside it.")
 		writeRepair(&b, u.Issues)
-		b.WriteString("To serve a store at this path with these permissions, list its path under " +
-			"allow_unsafe_permissions in the config file.")
+		b.WriteString(exemptNotYetAStore)
 		return errors.New(b.String())
 	case HeaderAbsent:
 		b.WriteString(" There is no database at the path itself, only these files beside it, and this " +
 			"server creates its files 0600, so something outside it left them there.")
 		writeRepair(&b, u.Issues)
-		b.WriteString("To serve a store at this path with these permissions, list its path under " +
-			"allow_unsafe_permissions in the config file.")
+		b.WriteString(exemptNotYetAStore)
 		return errors.New(b.String())
 	case HeaderUnmarked:
 		fmt.Fprintf(&b, " Its header does not carry field-docket's application ID. A docket in use, or one "+
@@ -149,6 +147,11 @@ func UnsafeStoreError(u UnsafeStore) error {
 
 	return errors.New(b.String())
 }
+
+// exemptNotYetAStore offers the exemption where no docket is at the path yet,
+// so there is no record whose integrity the exemption would be vouching for.
+const exemptNotYetAStore = "To serve a store at this path with these permissions, list its path under " +
+	"allow_unsafe_permissions in the config file."
 
 // DescribeIssues renders issues for an operator-facing message, one clause
 // each, so every message naming them names them the same way.
