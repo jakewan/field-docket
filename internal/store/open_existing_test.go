@@ -43,6 +43,11 @@ func TestOpenExistingRefusesAnythingButAStore(t *testing.T) {
 		{"another program's database at an older store's version", func(t *testing.T, path string) {
 			foreignDatabaseAt(t, path, 1)
 		}, "not a field-docket store"},
+		// Below the first migration the reference schema is empty, so a
+		// version no store can have must be refused before it is built.
+		{"another program's database at a negative version", func(t *testing.T, path string) {
+			foreignDatabaseAt(t, path, -1)
+		}, "not a field-docket store"},
 		// A table name is no more evidence than a version: another program can
 		// keep a table called observation too, and migrating would add this
 		// store's columns to it.

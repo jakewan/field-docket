@@ -215,6 +215,10 @@ func identify(ctx context.Context, tx *sql.Tx, version, appID int) error {
 		return fmt.Errorf("%w: it belongs to another program (application ID %#x)", errNotAStore, appID)
 	case version == 0:
 		return fmt.Errorf("%w: its schema was never created", errNotAStore)
+	case version < 0:
+		// No store has one, and below the first migration the reference
+		// schema is empty, so an empty observation table would match it.
+		return fmt.Errorf("%w: its schema version %d is one no store has", errNotAStore, version)
 	}
 
 	want, err := ladderColumns(ctx, version)
