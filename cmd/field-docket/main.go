@@ -133,7 +133,7 @@ func (t storeTarget) strandedError(cause error) error {
 func (t storeTarget) permissionNote() string {
 	note := ""
 	if t.permErr != nil {
-		note = fmt.Sprintf(" Its permissions could not all be checked (%v).", t.permErr)
+		note = fmt.Sprintf(" Its permissions could not all be checked (%s).", store.ShowText(t.permErr.Error()))
 	}
 	if len(t.issues) > 0 {
 		note += " Its files are also reachable by more than their owner: " + store.DescribeIssues(t.issues) +

@@ -330,6 +330,27 @@ func ShowPath(path string) string {
 	return strconv.Quote(path) + " (escaped, since the name is not valid UTF-8)"
 }
 
+// ShowText is the text of an error a refusal carries, such as one from the
+// file system, which can name a file anywhere in it: as it is where it is
+// valid UTF-8, and otherwise with each byte that is not written as \xNN and
+// said to be, for the reason ShowPath gives.
+func ShowText(text string) string {
+	if utf8.ValidString(text) {
+		return text
+	}
+	var b strings.Builder
+	for len(text) > 0 {
+		r, size := utf8.DecodeRuneInString(text)
+		if r == utf8.RuneError && size == 1 {
+			fmt.Fprintf(&b, "\\x%02x", text[0])
+		} else {
+			b.WriteString(text[:size])
+		}
+		text = text[size:]
+	}
+	return b.String() + " (escaped: each byte that is not valid UTF-8 is written as \\xNN)"
+}
+
 // intact reports whether path reaches the operator as it is. A refusal
 // travels to the calling agent as JSON text, and encoding/json carries a byte
 // that is not valid UTF-8 as U+FFFD, so a command naming such a path would act

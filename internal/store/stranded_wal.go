@@ -134,9 +134,23 @@ func strandedWAL(path string, stat func(string) (os.FileInfo, error)) error {
 
 // uncheckable refuses a path whose files could not be inspected.
 func uncheckable(path string, cause error) error {
-	return fmt.Errorf("%w: could not check whether opening %s would delete a -wal beside it (%w)",
-		ErrWALUnchecked, ShowPath(path), cause)
+	return &uncheckedError{path: path, cause: cause}
 }
+
+// uncheckedError is the could-not-check refusal. It is a type of its own, not
+// a fmt.Errorf with %w, because the cause's text is shown escaped (ShowText)
+// while the cause itself stays reachable with errors.Is and errors.As.
+type uncheckedError struct {
+	path  string
+	cause error
+}
+
+func (e *uncheckedError) Error() string {
+	return fmt.Sprintf("%v: could not check whether opening %s would delete a -wal beside it (%s)",
+		ErrWALUnchecked, ShowPath(e.path), ShowText(e.cause.Error()))
+}
+
+func (e *uncheckedError) Unwrap() []error { return []error{ErrWALUnchecked, e.cause} }
 
 // strandedError describes a -wal SQLite would delete, and names the files to
 // copy before anything is changed and the files to move aside after: a copy

@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"unicode/utf8"
 
@@ -523,9 +525,10 @@ func TestRefusalsNameEveryPathUnambiguouslyThroughJSON(t *testing.T) {
 		configPath = "/srv/config\xfe/config.yml"
 	)
 	for _, tc := range []struct {
-		name string
-		err  error
-		want []string
+		name    string
+		err     error
+		want    []string
+		escaped []string
 	}{
 		{name: "not a store, named by the config",
 			err:  storeTarget{path: storePath, source: sourceConfig, configPath: configPath, configFound: true}.notAStoreError(errors.New("cause"), "that is not a store"),
@@ -536,6 +539,10 @@ func TestRefusalsNameEveryPathUnambiguouslyThroughJSON(t *testing.T) {
 		{name: "stranded, at the default location",
 			err:  storeTarget{path: storePath, configPath: configPath}.strandedError(errors.New("cause")),
 			want: []string{storePath, configPath}},
+		{name: "a permission check stopped by a name it cannot carry",
+			err: storeTarget{path: "/srv/plain/field-docket.db", source: sourceFlag,
+				permErr: fmt.Errorf("inspecting %s: %w", storePath, &fs.PathError{Op: "lstat", Path: storePath + "-wal", Err: syscall.EACCES})}.strandedError(errors.New("cause")),
+			want: nil, escaped: []string{`docket\xff/field-docket.db-wal`}},
 		{name: "nothing names the store",
 			err:  unnamedStoreError(storeTarget{path: storePath, configPath: configPath, configFound: true}),
 			want: []string{storePath, configPath}},
@@ -551,6 +558,11 @@ func TestRefusalsNameEveryPathUnambiguouslyThroughJSON(t *testing.T) {
 			}
 			if strings.ContainsRune(got, utf8.RuneError) {
 				t.Errorf("a path arrives with U+FFFD in it, so as another path:\n%s", got)
+			}
+			for _, w := range tc.escaped {
+				if !strings.Contains(got, w) {
+					t.Errorf("does not show %s:\n%s", w, got)
+				}
 			}
 			for _, w := range tc.want {
 				if !strings.Contains(got, strconv.Quote(w)) {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -828,5 +829,44 @@ func TestStrandedWALNamesEveryFileUnambiguouslyThroughJSON(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestStrandedWALShowsTheCauseItCouldNotCheckUnambiguouslyThroughJSON covers a
+// store path that is a link to nothing, where the target's name is not valid
+// UTF-8. The refusal carries the error that stopped the check, which names the
+// target, and reaches the caller as JSON text, which carries such a byte as
+// U+FFFD. The cause is still reachable with errors.As, so a caller can tell
+// what failed.
+func TestStrandedWALShowsTheCauseItCouldNotCheckUnambiguouslyThroughJSON(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("needs a file system that takes a name that is not valid UTF-8")
+	}
+	dir := realTempDir(t)
+	link := filepath.Join(dir, "field-docket.db")
+	if err := os.Symlink(filepath.Join(dir, "gone\xff", "field-docket.db"), link); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	serr := StrandedWAL(link)
+	if !errors.Is(serr, ErrWALUnchecked) {
+		t.Fatalf("StrandedWAL = %v, want ErrWALUnchecked", serr)
+	}
+	var pe *fs.PathError
+	if !errors.As(serr, &pe) {
+		t.Errorf("the cause is not reachable as a *fs.PathError: %#v", serr)
+	}
+	wire, err := json.Marshal(serr.Error())
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var got string
+	if uerr := json.Unmarshal(wire, &got); uerr != nil {
+		t.Fatalf("unmarshal: %v", uerr)
+	}
+	if strings.ContainsRune(got, utf8.RuneError) {
+		t.Errorf("a name arrives with U+FFFD in it, so as another name:\n%s", got)
+	}
+	if !strings.Contains(got, `gone\xff`) {
+		t.Errorf("does not show the target's name escaped:\n%s", got)
 	}
 }
