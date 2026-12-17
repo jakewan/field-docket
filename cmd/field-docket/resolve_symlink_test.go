@@ -455,3 +455,57 @@ func TestSnapshotWarningSaysWhereALinkedStorePathLeads(t *testing.T) {
 		})
 	}
 }
+
+// TestResolveStoreExemptsOnlyTheDocketATildeEntryReaches covers an exemption
+// entry written with a leading "~" and a ".." after a link. Expanding the "~"
+// must not clean the rest of the entry: the kernel takes the ".." from where
+// the link leads, so "~/alias/../docket.db" names a docket under the link's
+// target, and an entry cleaned to "~/docket.db" would exempt another one. The
+// entry still exempts the store named by the same spelling.
+func TestResolveStoreExemptsOnlyTheDocketATildeEntryReaches(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs symbolic links")
+	}
+	dir := resolvedTempDir(t)
+	isolate(t)
+	home := filepath.Join(dir, "home")
+	for _, d := range []string{home, filepath.Join(dir, "archive", "current")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(dir, "archive", "current"), filepath.Join(home, "alias")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	t.Setenv("HOME", home)
+	for _, p := range []string{filepath.Join(home, "docket.db"), filepath.Join(dir, "archive", "docket.db")} {
+		seedStore(t, p)
+		if err := os.Chmod(p, 0o644); err != nil {
+			t.Fatalf("chmod: %v", err)
+		}
+	}
+	configPath := filepath.Join(t.TempDir(), "config.yml")
+	if err := os.WriteFile(configPath, []byte("allow_unsafe_permissions:\n  - ~/alias/../docket.db\n"), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	for _, tc := range []struct {
+		store  string
+		served bool
+	}{
+		// The docket the entry's spelling would clean to, which it does not name.
+		{store: filepath.Join(home, "docket.db"), served: false},
+		// The same spelling as the entry, with the "~" written out.
+		{store: home + "/alias/../docket.db", served: true},
+	} {
+		t.Run(tc.store, func(t *testing.T) {
+			target, err := resolveStore(context.Background(), storeFlags{store: tc.store, config: configPath})
+			if err != nil {
+				t.Fatalf("resolve store: %v", err)
+			}
+			if served := target.unusable == nil; served != tc.served {
+				t.Errorf("served = %v, want %v (refusal: %v)", served, tc.served, target.unusable)
+			}
+		})
+	}
+}

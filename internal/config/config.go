@@ -111,7 +111,7 @@ func Load(_ context.Context, override string) (*Config, error) {
 		if trimmed == "" {
 			continue
 		}
-		expanded, xerr := ExpandTilde(trimmed, "allow_unsafe_permissions entry")
+		expanded, xerr := expandTildeAsWritten(trimmed, "allow_unsafe_permissions entry")
 		if xerr != nil {
 			return nil, xerr
 		}
@@ -173,4 +173,25 @@ func ExpandTilde(path, field string) (string, error) {
 		return home, nil
 	}
 	return filepath.Join(home, path[2:]), nil
+}
+
+// expandTildeAsWritten is ExpandTilde without cleaning the rest of the path,
+// for an allow_unsafe_permissions entry. Cleaning removes "alias/.."
+// lexically, but the kernel takes that ".." from wherever the link "alias"
+// leads, so a cleaned entry can name another docket and exempt it. The store
+// path keeps ExpandTilde's cleaning, since changing it would move an existing
+// config onto another docket; an entry only decides what is exempt, so
+// keeping it as written can only make it match less.
+func expandTildeAsWritten(path, field string) (string, error) {
+	if path != "~" && !strings.HasPrefix(path, "~/") {
+		return path, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("expanding ~ in %s: %w", field, err)
+	}
+	if path == "~" {
+		return home, nil
+	}
+	return strings.TrimSuffix(home, string(filepath.Separator)) + string(filepath.Separator) + path[2:], nil
 }
