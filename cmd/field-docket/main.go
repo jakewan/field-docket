@@ -116,7 +116,7 @@ const (
 // leave that docket unexamined.
 func (t storeTarget) notAStoreError(cause error, refusing string) error {
 	return fmt.Errorf("the store path %s (%s) holds a file %s (%w); no schema or application ID was written to it; %s.%s",
-		displayPath(t.path), t.origin(), refusing, cause, t.pathAdvice(), t.permissionNote())
+		shownPath(t.path), t.origin(), refusing, cause, t.pathAdvice(), t.permissionNote())
 }
 
 // strandedError explains a store path whose -wal opening would delete, or
@@ -124,7 +124,7 @@ func (t storeTarget) notAStoreError(cause error, refusing string) error {
 // same on both entry points, since neither opens the store.
 func (t storeTarget) strandedError(cause error) error {
 	return fmt.Errorf("the store path %s (%s) is not opened: %w.%s",
-		displayPath(t.path), t.origin(), cause, t.permissionNote())
+		shownPath(t.path), t.origin(), cause, t.permissionNote())
 }
 
 // permissionNote carries the permission findings into a refusal that stands
@@ -151,7 +151,7 @@ func (t storeTarget) pathAdvice() string {
 	case sourceFlag:
 		return "check that --store names the store you meant"
 	case sourceConfig:
-		return "check that the store in the config at " + displayPath(t.configPath) + " names the store you meant"
+		return "check that the store in the config at " + shownPath(t.configPath) + " names the store you meant"
 	}
 	return "name the store you meant with --store or with store: in the config, since nothing named one and this is the default location"
 }
@@ -246,11 +246,11 @@ func (t storeTarget) origin() string {
 	case t.source == sourceFlag:
 		return "named by --store"
 	case t.source == sourceConfig:
-		return "named by the config at " + displayPath(t.configPath)
+		return "named by the config at " + shownPath(t.configPath)
 	case t.configFound:
-		return "the default location; the config at " + displayPath(t.configPath) + " names no store"
+		return "the default location; the config at " + shownPath(t.configPath) + " names no store"
 	default:
-		return "the default location; there is no config file at " + displayPath(t.configPath)
+		return "the default location; there is no config file at " + shownPath(t.configPath)
 	}
 }
 
@@ -274,6 +274,13 @@ func displayPath(p string) string {
 		return wd + string(filepath.Separator) + p
 	}
 	return p
+}
+
+// shownPath is displayPath as a refusal prints it, escaped where the name is
+// not valid UTF-8 (store.ShowPath). Only for text: a path compared or passed on
+// takes displayPath, since an escaped one names nothing.
+func shownPath(p string) string {
+	return store.ShowPath(displayPath(p))
 }
 
 // report is the startup line naming the store and where its path came from.
@@ -420,13 +427,13 @@ func resolveStore(ctx context.Context, flags storeFlags) (storeTarget, error) {
 // operator believes is in place: one missing its store line, or one the
 // client reads from a different location than the operator's shell does.
 func unnamedStoreError(t storeTarget) error {
-	looked := "the config at " + displayPath(t.configPath) + " sets no store"
+	looked := "the config at " + shownPath(t.configPath) + " sets no store"
 	if !t.configFound {
-		looked = "there is no config file at " + displayPath(t.configPath)
+		looked = "there is no config file at " + shownPath(t.configPath)
 	}
 	fallback := "the default store"
 	if t.path != "" {
-		fallback += " " + displayPath(t.path)
+		fallback += " " + shownPath(t.path)
 	}
 	return fmt.Errorf("--require-store is set, but nothing names the store: --store was not passed and %s, "+
 		"so it would fall back to %s; name the store with store: in the config or with --store",

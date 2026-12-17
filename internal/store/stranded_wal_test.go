@@ -3,15 +3,18 @@ package store
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // strandedWALBytes returns the bytes of a -wal holding a committed
@@ -774,5 +777,56 @@ func TestOpenRefusesALastDotDotWhoseDirectoryIsMissing(t *testing.T) {
 	}
 	if _, serr := os.Lstat(filepath.Join(dir, "new")); !errors.Is(serr, os.ErrNotExist) {
 		t.Errorf("a directory was made before the refusal: %v", serr)
+	}
+}
+
+// TestStrandedWALNamesEveryFileUnambiguouslyThroughJSON covers a stranded
+// -wal in a directory whose name is not valid UTF-8. The refusal reaches the
+// caller as JSON text, which carries such a byte as U+FFFD, so a name printed
+// as it is would arrive as another name, perhaps another file's, in the very
+// sentence that says which files to copy before anything is changed.
+func TestStrandedWALNamesEveryFileUnambiguouslyThroughJSON(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("needs a file system that takes a name that is not valid UTF-8")
+	}
+	dir := filepath.Join(realTempDir(t), "docket\xff")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	db := filepath.Join(dir, "field-docket.db")
+	for name, content := range map[string]string{db: "", db + "-wal": "frames", db + "-shm": "index"} {
+		if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want []string
+	}{
+		{name: "stranded", err: StrandedWAL(db), want: []string{db, db + "-wal", db + "-shm"}},
+		{name: "unchecked", err: uncheckable(db, errors.New("cause")), want: []string{db}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.err == nil {
+				t.Fatal("no refusal")
+			}
+			wire, err := json.Marshal(tc.err.Error())
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			var got string
+			if uerr := json.Unmarshal(wire, &got); uerr != nil {
+				t.Fatalf("unmarshal: %v", uerr)
+			}
+			if strings.ContainsRune(got, utf8.RuneError) {
+				t.Errorf("a name arrives with U+FFFD in it, so as another name:\n%s", got)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(got, strconv.Quote(w)) {
+					t.Errorf("does not show %s escaped:\n%s", strconv.Quote(w), got)
+				}
+			}
+		})
 	}
 }

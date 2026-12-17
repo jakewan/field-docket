@@ -135,7 +135,7 @@ func strandedWAL(path string, stat func(string) (os.FileInfo, error)) error {
 // uncheckable refuses a path whose files could not be inspected.
 func uncheckable(path string, cause error) error {
 	return fmt.Errorf("%w: could not check whether opening %s would delete a -wal beside it (%w)",
-		ErrWALUnchecked, path, cause)
+		ErrWALUnchecked, ShowPath(path), cause)
 }
 
 // strandedError describes a -wal SQLite would delete, and names the files to
@@ -180,7 +180,7 @@ func strandedError(db string, missing bool, size int64, walPath string, wal os.F
 	}
 	alsoLink := ""
 	if link != "" {
-		alsoLink = ", and the link at " + link + " with " + pronoun + ","
+		alsoLink = ", and the link at " + ShowPath(link) + " with " + pronoun + ","
 	}
 
 	if !wal.Mode().IsRegular() {
@@ -189,7 +189,7 @@ func strandedError(db string, missing bool, size int64, walPath string, wal os.F
 		}
 		return fmt.Errorf("%w: the database %s %s, but the -wal beside it, %s, is %s, which opening the "+
 			"database with SQLite would try to delete. It holds no observations, so moving %s aside%s lets "+
-			"field-docket create a new store at the store path", ErrStrandedWAL, db, state, walPath,
+			"field-docket create a new store at the store path", ErrStrandedWAL, ShowPath(db), state, ShowPath(walPath),
 			describeType(wal.Mode()), moved, alsoLink)
 	}
 
@@ -200,14 +200,18 @@ func strandedError(db string, missing bool, size int64, walPath string, wal os.F
 		"observations not yet written into the database; opening the database with SQLite — the sqlite3 "+
 		"shell, another tool, or a field-docket build older than this one — deletes that -wal. Before "+
 		"changing anything, copy %s somewhere safe; once the copy is safe, moving %s aside%s lets "+
-		"field-docket create a new store at the store path", ErrStrandedWAL, db, state, walPath, wal.Size(),
+		"field-docket create a new store at the store path", ErrStrandedWAL, ShowPath(db), state, ShowPath(walPath), wal.Size(),
 		joinFiles(keep), moved, alsoLink)
 }
 
 // joinFiles lists paths as a reader would: "a", "a and b", "a, b and c".
 func joinFiles(files []string) string {
-	if len(files) == 1 {
-		return files[0]
+	shown := make([]string, len(files))
+	for i, f := range files {
+		shown[i] = ShowPath(f)
 	}
-	return strings.Join(files[:len(files)-1], ", ") + " and " + files[len(files)-1]
+	if len(shown) == 1 {
+		return shown[0]
+	}
+	return strings.Join(shown[:len(shown)-1], ", ") + " and " + shown[len(shown)-1]
 }

@@ -2,13 +2,16 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/jakewan/field-docket/internal/store"
 )
@@ -505,6 +508,54 @@ func TestResolveStoreExemptsOnlyTheDocketATildeEntryReaches(t *testing.T) {
 			}
 			if served := target.unusable == nil; served != tc.served {
 				t.Errorf("served = %v, want %v (refusal: %v)", served, tc.served, target.unusable)
+			}
+		})
+	}
+}
+
+// TestRefusalsNameEveryPathUnambiguouslyThroughJSON covers a store path, and
+// a config path, whose names are not valid UTF-8, in the refusals that name
+// them. A refusal reaches the caller as JSON text, which carries such a byte
+// as U+FFFD, so a path printed as it is would arrive as another path.
+func TestRefusalsNameEveryPathUnambiguouslyThroughJSON(t *testing.T) {
+	const (
+		storePath  = "/srv/docket\xff/field-docket.db"
+		configPath = "/srv/config\xfe/config.yml"
+	)
+	for _, tc := range []struct {
+		name string
+		err  error
+		want []string
+	}{
+		{name: "not a store, named by the config",
+			err:  storeTarget{path: storePath, source: sourceConfig, configPath: configPath, configFound: true}.notAStoreError(errors.New("cause"), "that is not a store"),
+			want: []string{storePath, configPath}},
+		{name: "not a store, named by --store",
+			err:  storeTarget{path: storePath, source: sourceFlag, configPath: configPath}.notAStoreError(errors.New("cause"), "that is not a store"),
+			want: []string{storePath}},
+		{name: "stranded, at the default location",
+			err:  storeTarget{path: storePath, configPath: configPath}.strandedError(errors.New("cause")),
+			want: []string{storePath, configPath}},
+		{name: "nothing names the store",
+			err:  unnamedStoreError(storeTarget{path: storePath, configPath: configPath, configFound: true}),
+			want: []string{storePath, configPath}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wire, err := json.Marshal(tc.err.Error())
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			var got string
+			if uerr := json.Unmarshal(wire, &got); uerr != nil {
+				t.Fatalf("unmarshal: %v", uerr)
+			}
+			if strings.ContainsRune(got, utf8.RuneError) {
+				t.Errorf("a path arrives with U+FFFD in it, so as another path:\n%s", got)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(got, strconv.Quote(w)) {
+					t.Errorf("does not show %s escaped:\n%s", strconv.Quote(w), got)
+				}
 			}
 		})
 	}

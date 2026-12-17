@@ -35,9 +35,9 @@ type PermissionIssue struct {
 // String renders an issue for an operator-facing message.
 func (p PermissionIssue) String() string {
 	if p.Symlink {
-		return fmt.Sprintf("%s is a symbolic link", shown(p.Path))
+		return fmt.Sprintf("%s is a symbolic link", ShowPath(p.Path))
 	}
-	return fmt.Sprintf("%s has mode %04o", shown(p.Path), p.Mode.Perm())
+	return fmt.Sprintf("%s has mode %04o", ShowPath(p.Path), p.Mode.Perm())
 }
 
 // UnsafeStore is a store path whose files are reachable beyond their owner,
@@ -283,7 +283,7 @@ func PathBridge(path, resolved string) string {
 	if !LeadsElsewhere(path, resolved) {
 		return ""
 	}
-	return " The store path leads to " + shown(resolved) + " and these are its files."
+	return " The store path leads to " + ShowPath(resolved) + " and these are its files."
 }
 
 // LeadsElsewhere reports whether the store path names its files through a
@@ -318,11 +318,12 @@ func DescribeIssues(issues []PermissionIssue) string {
 	return strings.Join(parts, "; ")
 }
 
-// shown is path as a refusal names it: as it is where it is intact, and
+// ShowPath is path as a refusal names it: as it is where it is intact, and
 // otherwise written with Go's escapes and said to be, so that a byte the
 // message cannot carry arrives as an escape rather than as U+FFFD, which would
-// make it another name, perhaps another file's.
-func shown(path string) string {
+// make it another name, perhaps another file's. It is for printing only: a
+// path compared, listed or opened stays as it is.
+func ShowPath(path string) string {
 	if intact(path) {
 		return path
 	}
@@ -379,7 +380,7 @@ func writeRepair(b *strings.Builder, issues []PermissionIssue, lead string) {
 	}
 	for _, link := range links {
 		fmt.Fprintf(b, " %s is a symbolic link and needs replacing by hand with the file it "+
-			"stands in for; changing its mode would affect whatever it points at instead.\n", shown(link))
+			"stands in for; changing its mode would affect whatever it points at instead.\n", ShowPath(link))
 	}
 }
 
