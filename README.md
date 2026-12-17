@@ -147,6 +147,20 @@ Use it rather than copying the database file directly: a file copy of a live WAL
 
 Opening a store brings its schema up to the opening binary's version, and taking a snapshot opens the store. The upgrade is one-way: once a newer binary has upgraded a store, an older binary refuses to open it and names both versions. So before installing a release that changes the schema, take the snapshot with the binary being replaced, by its full path if a newer one is also on your `PATH`; a snapshot taken by the new binary is a copy of the already-upgraded store.
 
+### Restoring a snapshot
+
+Do not copy a snapshot over the store and start again. SQLite finds a database's `-wal` by its name alone, so a `-wal` left beside the store path is read as the restored file's own: frames written by the store you replaced are laid over the snapshot, which can silently undo the restore or leave the database corrupt, with its indexes disagreeing with its table. field-docket serves such a store without noticing. SQLite's [How To Corrupt An SQLite Database File](https://www.sqlite.org/howtocorrupt.html) (§ 1.4, "Mispairing database files and hot journals") and its [WAL documentation](https://www.sqlite.org/wal.html) (§ 4) describe the same hazard.
+
+Instead, with the store path at, say, `~/.local/state/field-docket/field-docket.db`:
+
+1. **Stop every session using the store, and check that none is left.** Quit the MCP clients that run field-docket, not just their conversations, then run `lsof` on the database and any `-wal` and `-shm` beside it; it must list no process. A session still running when its files are moved keeps writing to the moved files, and what it records goes there, without an error.
+2. **Move the database and any `-wal`, `-shm` and `-journal` beside it into a new directory, keeping their names.** For example, from the store's directory: `mkdir aside && mv field-docket.db* aside/`. A `-wal` renamed apart from its database no longer belongs to it, and observations committed to it but not yet written into the database are lost to anything that opens the database.
+3. **Copy the snapshot to the store path, and make it `0600`:** `cp <snapshot> field-docket.db && chmod 0600 field-docket.db`. Copying rather than moving keeps the backup as it was. Do not restore with `field-docket snapshot --store <snapshot> <store path>`: that opens the backup, which can upgrade its schema and creates sidecars beside it.
+
+For a store path that is a symbolic link, the files in steps 2 and 3 are the ones beside the file the link leads to, since those are the files SQLite uses: once step 2 has moved that file, the link leads nowhere, and `cp` may refuse to write through it.
+
+The restored docket holds only what the snapshot held. Observations recorded after the snapshot was taken are not in it, and field-docket cannot merge them back; they are kept only in the directory you moved aside. To keep a readable copy of them, snapshot that store to a new path — `field-docket snapshot --store aside/field-docket.db <new path>` — never to the backup you restored from, since `snapshot` replaces its destination.
+
 ## Project
 
 - [Contributing](CONTRIBUTING.md) — setup, scope, testing approach, and PR posture.
