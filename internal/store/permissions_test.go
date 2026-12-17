@@ -380,6 +380,11 @@ func TestUnsafeStoreErrorPrintsNoCommandItCannotCarry(t *testing.T) {
 				if strings.Contains(msg, "--store "+shellQuote(bad)) {
 					t.Errorf("prints a snapshot command JSON cannot carry:\n%s", msg)
 				}
+				// Nor one with a placeholder for it, which a shell reads as
+				// a redirection, and which the operator cannot type.
+				if strings.Contains(msg, "--store <") {
+					t.Errorf("prints a snapshot command with a placeholder for the store path:\n%s", msg)
+				}
 				if strings.Contains(msg, "copy "+bad) {
 					t.Errorf("names a file to copy by a name JSON cannot carry:\n%s", msg)
 				}

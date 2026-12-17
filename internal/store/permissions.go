@@ -183,21 +183,23 @@ func UnsafeStoreError(u UnsafeStore) error {
 	// only be withholding remedies that work.
 	fmt.Fprintf(&b, "To copy the docket before touching it, copy %s and any -wal/-shm/-journal files beside it", database)
 	switch {
+	// A store path that cannot be listed is one this message cannot carry
+	// intact either, so the snapshot is named without a command to paste.
 	case blocksOpen(u.Issues) && !listable(u.Path):
 		fmt.Fprintf(&b, ". SQLite cannot be relied on to open a docket while a sidecar is a symbolic link, so "+
-			"`field-docket snapshot --store %s <destination>` cannot be relied on until each link named above "+
-			"is replaced. %s", snapshotStore(u.Path), unlistable)
+			"`field-docket snapshot`, run with --store naming this store, cannot be relied on until each link "+
+			"named above is replaced. %s", unlistable)
 	case blocksOpen(u.Issues):
 		fmt.Fprintf(&b, ". SQLite cannot be relied on to open a docket while a sidecar is a symbolic link, so neither "+
 			"`field-docket snapshot --store %s <destination>` nor listing %s under allow_unsafe_permissions "+
-			"can be relied on until each link named above is replaced.", snapshotStore(u.Path), configEntry(u.Path))
+			"can be relied on until each link named above is replaced.", shellQuote(u.Path), configEntry(u.Path))
 	case !listable(u.Path):
-		fmt.Fprintf(&b, "; `field-docket snapshot --store %s <destination>` also works, "+
-			"but it opens the docket to do so. %s", snapshotStore(u.Path), unlistable)
+		fmt.Fprintf(&b, "; `field-docket snapshot`, run with --store naming this store, also works, "+
+			"but it opens the docket to do so. %s", unlistable)
 	default:
 		fmt.Fprintf(&b, "; `field-docket snapshot --store %s <destination>` also works, "+
 			"but it opens the docket to do so. To keep using this docket as it is, list %s under "+
-			"allow_unsafe_permissions in the config file.", snapshotStore(u.Path), configEntry(u.Path))
+			"allow_unsafe_permissions in the config file.", shellQuote(u.Path), configEntry(u.Path))
 	}
 
 	return errors.New(b.String())
@@ -319,15 +321,6 @@ func DescribeIssues(issues []PermissionIssue) string {
 // command to paste.
 func intact(path string) bool {
 	return utf8.ValidString(path)
-}
-
-// snapshotStore is the --store argument of the snapshot command the refusal
-// offers: path, quoted for the shell, or a placeholder where it is not intact.
-func snapshotStore(path string) string {
-	if !intact(path) {
-		return "<the store path>"
-	}
-	return shellQuote(path)
 }
 
 // writeRepair appends the remedy for issues: one chmod for every file whose
