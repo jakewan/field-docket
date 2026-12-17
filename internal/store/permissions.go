@@ -115,12 +115,12 @@ func UnsafeStoreError(u UnsafeStore) error {
 		b.WriteString(" The file is empty; a store made from it would keep this mode, and so would the " +
 			"-wal and -shm files beside it.")
 		writeRepair(&b, u.Issues, repairLead)
-		b.WriteString(exemptNotYetAStore(u.Path))
+		b.WriteString(exemptNotYetAStore(u.Path, u.Issues))
 		return errors.New(b.String())
 	case HeaderAbsent:
 		b.WriteString(" There is no database at the path itself, only these files beside it.")
 		writeRepair(&b, u.Issues, repairLead)
-		b.WriteString(exemptNotYetAStore(u.Path))
+		b.WriteString(exemptNotYetAStore(u.Path, u.Issues))
 		return errors.New(b.String())
 	case HeaderUnmarked:
 		fmt.Fprintf(&b, " Its header does not carry field-docket's application ID. A docket can lack it here: "+
@@ -167,10 +167,22 @@ func UnsafeStoreError(u UnsafeStore) error {
 	if leadsElsewhere(u.Path, u.Resolved) {
 		database = u.Resolved
 	}
-	fmt.Fprintf(&b, "To copy the docket before touching it, copy %s and any "+
-		"-wal/-shm/-journal files beside it; `field-docket snapshot --store %s <destination>` also works, "+
+	//
+	// Both the snapshot and the exemption go through SQLite's open, which
+	// fails while a -wal or -shm is a symbolic link (it opens -shm with
+	// O_NOFOLLOW; a linked -wal is refused as well, measured on the driver
+	// this module pins), so neither is offered as working then. A linked
+	// -journal does not stop the open.
+	fmt.Fprintf(&b, "To copy the docket before touching it, copy %s and any -wal/-shm/-journal files beside it", database)
+	if blocksOpen(u.Issues) {
+		fmt.Fprintf(&b, ". SQLite will not open a docket whose -wal or -shm is a symbolic link, so neither "+
+			"`field-docket snapshot --store %s <destination>` nor listing %s under allow_unsafe_permissions "+
+			"will work until each link named above is replaced.", shellQuote(u.Path), u.Path)
+		return errors.New(b.String())
+	}
+	fmt.Fprintf(&b, "; `field-docket snapshot --store %s <destination>` also works, "+
 		"but it opens the docket to do so. To keep using this docket as it is, list %s under "+
-		"allow_unsafe_permissions in the config file.", database, shellQuote(u.Path), u.Path)
+		"allow_unsafe_permissions in the config file.", shellQuote(u.Path), u.Path)
 
 	return errors.New(b.String())
 }
@@ -185,7 +197,14 @@ const (
 
 // exemptNotYetAStore offers the exemption where no docket is at the path yet,
 // so there is no record whose integrity the exemption would be vouching for.
-func exemptNotYetAStore(path string) string {
+//
+// Serving such a store still goes through SQLite's open, so where a -wal or
+// -shm is a symbolic link the exemption is not offered as working.
+func exemptNotYetAStore(path string, issues []PermissionIssue) string {
+	if blocksOpen(issues) {
+		return "SQLite will not open a store whose -wal or -shm is a symbolic link, so listing " + path +
+			" under allow_unsafe_permissions will not serve it until each link named above is replaced."
+	}
 	return "To serve a store at this path with these permissions, list " + path + " under " +
 		"allow_unsafe_permissions in the config file."
 }
@@ -219,6 +238,17 @@ func leadsElsewhere(path, resolved string) bool {
 		path = filepath.Clean(path)
 	}
 	return path != resolved
+}
+
+// blocksOpen reports whether a -wal or -shm among issues has been replaced by
+// a symbolic link. Only a sidecar is ever reported as one.
+func blocksOpen(issues []PermissionIssue) bool {
+	for _, issue := range issues {
+		if issue.Symlink && (strings.HasSuffix(issue.Path, "-wal") || strings.HasSuffix(issue.Path, "-shm")) {
+			return true
+		}
+	}
+	return false
 }
 
 // DescribeIssues renders issues for an operator-facing message, one clause
