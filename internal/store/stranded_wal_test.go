@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -522,11 +524,13 @@ func TestStrandedWALRefusesASizeWhosePageCountWraps(t *testing.T) {
 	}
 }
 
-// TestOpenRechecksOnceItHasMadeTheDirectory covers a path whose meaning
-// changes when Open makes its directory: before, a missing component hides a
-// -wal further along; once it exists, the same spelling, through a link and
-// "..", leads to that -wal. Open must not create a database beside it.
-func TestOpenRechecksOnceItHasMadeTheDirectory(t *testing.T) {
+// TestOpenRefusesBeforeMakingADirectoryThatWouldRevealAWAL covers a path
+// whose meaning would change were Open to make its directory: a missing
+// component hides a -wal further along, which the same spelling, through a
+// link and "..", would reach once it existed. Open must not create a database
+// beside it, and refuses before making the directory, since where the path
+// leads cannot be checked until then.
+func TestOpenRefusesBeforeMakingADirectoryThatWouldRevealAWAL(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("needs symbolic links")
 	}
@@ -550,8 +554,8 @@ func TestOpenRechecksOnceItHasMadeTheDirectory(t *testing.T) {
 			t.Errorf("close: %v", cerr)
 		}
 	}
-	if !errors.Is(err, ErrStrandedWAL) {
-		t.Fatalf("Open = %v, want ErrStrandedWAL", err)
+	if !errors.Is(err, ErrWALUnchecked) {
+		t.Fatalf("Open = %v, want ErrWALUnchecked", err)
 	}
 	assertUnchanged(t, wal, stranded)
 	if _, serr := os.Stat(filepath.Join(dir, "real", "new", "field-docket.db")); !errors.Is(serr, os.ErrNotExist) {
@@ -595,67 +599,113 @@ func TestOpenKeepsToTheDirectoryItWasOpenedIn(t *testing.T) {
 	assertUnchanged(t, filepath.Join(second, "field-docket.db-wal"), stranded)
 }
 
-// TestOpenRefusesADocketMakingTheDirectoryReveals covers a path whose meaning
-// changes when Open makes its directory and which then reaches an existing
-// docket. The permission check ran while a component was missing, so it found
-// nothing; the docket it now reaches was never inspected, and opening it would
-// serve files nothing has looked at.
-func TestOpenRefusesADocketMakingTheDirectoryReveals(t *testing.T) {
+// TestOpenRefusesAPathItsMissingDirectoryWouldRedirect covers a path holding
+// a ".." whose directory is missing. Making that directory, which is the one
+// the path cleans to, can turn the same spelling through a link toward files
+// no check could see beforehand: an existing docket, or loose sidecars SQLite
+// would adopt for a database created beside them. So Open refuses before it
+// makes anything.
+func TestOpenRefusesAPathItsMissingDirectoryWouldRedirect(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs symbolic links")
+	}
+	for _, tc := range []struct {
+		name  string
+		plant func(t *testing.T, far string)
+	}{
+		{name: "an existing docket", plant: func(t *testing.T, far string) {
+			closedStoreAt(t, filepath.Join(far, "field-docket.db"))
+		}},
+		{name: "a loose -wal and no docket", plant: func(t *testing.T, far string) {
+			writeFileAt(t, filepath.Join(far, "field-docket.db-wal"), nil)
+			chmod(t, filepath.Join(far, "field-docket.db-wal"), 0o644)
+		}},
+		{name: "a loose -shm and no docket", plant: func(t *testing.T, far string) {
+			writeFileAt(t, filepath.Join(far, "field-docket.db-shm"), nil)
+			chmod(t, filepath.Join(far, "field-docket.db-shm"), 0o644)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := realTempDir(t)
+			far := filepath.Join(dir, "real", "new")
+			if err := os.MkdirAll(far, 0o700); err != nil {
+				t.Fatalf("mkdir: %v", err)
+			}
+			if err := os.Mkdir(filepath.Join(dir, "real", "sub"), 0o700); err != nil {
+				t.Fatalf("mkdir: %v", err)
+			}
+			symlink(t, filepath.Join(dir, "real", "sub"), filepath.Join(dir, "link"))
+			tc.plant(t, far)
+			before := snapshotDir(t, far)
+
+			// Joined by hand, since filepath.Join would clean the ".." away.
+			path := dir + "/new/../link/../new/field-docket.db"
+			st, err := Open(context.Background(), path)
+			if err == nil {
+				if cerr := st.Close(); cerr != nil {
+					t.Errorf("close: %v", cerr)
+				}
+			}
+			if !errors.Is(err, ErrWALUnchecked) {
+				t.Fatalf("Open = %v, want ErrWALUnchecked", err)
+			}
+			if _, serr := os.Stat(filepath.Join(dir, "new")); !errors.Is(serr, os.ErrNotExist) {
+				t.Errorf("Open made the missing directory before refusing (stat: %v)", serr)
+			}
+			if after := snapshotDir(t, far); !maps.Equal(before, after) {
+				t.Errorf("the files the path would reach changed: before %v, after %v", before, after)
+			}
+		})
+	}
+}
+
+// TestOpenServesALinkThenDotDotWhoseDirectoriesExist is the accept case to
+// the refusal above: a ".." after a link, with every directory there already,
+// leads where it leads before anything is made, so the checks see the files
+// SQLite will use and nothing is refused, for the session that creates the
+// store or one that opens it after.
+func TestOpenServesALinkThenDotDotWhoseDirectoriesExist(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("needs symbolic links")
 	}
 	dir := realTempDir(t)
-	if err := os.MkdirAll(filepath.Join(dir, "real", "sub"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "a", "b"), 0o700); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
-	if err := os.Mkdir(filepath.Join(dir, "real", "new"), 0o700); err != nil {
+	if err := os.Mkdir(filepath.Join(dir, "x"), 0o700); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
-	symlink(t, filepath.Join(dir, "real", "sub"), filepath.Join(dir, "link"))
-	docket := filepath.Join(dir, "real", "new", "field-docket.db")
-	closedStoreAt(t, docket)
-	before, err := os.ReadFile(docket)
-	if err != nil {
-		t.Fatalf("read docket: %v", err)
-	}
+	symlink(t, filepath.Join(dir, "a", "b"), filepath.Join(dir, "x", "link"))
 
-	// Joined by hand, since filepath.Join would clean the ".." away.
-	path := dir + "/new/../link/../new/field-docket.db"
-	st, err := Open(context.Background(), path)
-	if err == nil {
+	path := dir + "/x/link/../field-docket.db"
+	for _, session := range []string{"first", "second"} {
+		st, err := Open(context.Background(), path)
+		if err != nil {
+			t.Fatalf("%s session: Open = %v, want the store served", session, err)
+		}
 		if cerr := st.Close(); cerr != nil {
 			t.Errorf("close: %v", cerr)
 		}
 	}
-	if !errors.Is(err, ErrPathMoved) {
-		t.Fatalf("Open = %v, want ErrPathMoved", err)
-	}
-	if !strings.Contains(err.Error(), docket) {
-		t.Errorf("the refusal does not name the docket it reached, %s: %v", docket, err)
-	}
-	assertUnchanged(t, docket, before)
-	if _, serr := os.Stat(docket + "-wal"); !errors.Is(serr, os.ErrNotExist) {
-		t.Errorf("the docket was opened: a -wal appeared beside it (stat: %v)", serr)
+	if _, err := os.Stat(filepath.Join(dir, "a", "field-docket.db")); err != nil {
+		t.Errorf("the store is not where the link and \"..\" lead: %v", err)
 	}
 }
 
-// TestOpenServesAStoreAnotherSessionCreatedAsItMadeTheDirectory covers the
-// race that refusal must not catch: several sessions starting on a store whose
-// directory does not exist yet. One makes the directory and the file; another,
-// having found nothing, then finds that file where it made the directory for
-// it, which is the normal cold start rather than a path that moved.
-func TestOpenServesAStoreAnotherSessionCreatedAsItMadeTheDirectory(t *testing.T) {
-	dir := realTempDir(t)
-	path := filepath.Join(dir, "state", "field-docket", "field-docket.db")
-	created, err := createStoreFile(path)
-	if err != nil || !created {
-		t.Fatalf("first session: created = %v, err = %v", created, err)
-	}
-	created, err = prepareStoreFile(path, false)
+// snapshotDir records the name, size and mode of each file in dir.
+func snapshotDir(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
 	if err != nil {
-		t.Fatalf("second session, which found nothing before making the directory: %v", err)
+		t.Fatalf("read dir: %v", err)
 	}
-	if created {
-		t.Errorf("second session reports creating a file the first already made")
+	got := make(map[string]string, len(entries))
+	for _, e := range entries {
+		info, ierr := e.Info()
+		if ierr != nil {
+			t.Fatalf("stat %s: %v", e.Name(), ierr)
+		}
+		got[e.Name()] = fmt.Sprintf("%d %v", info.Size(), info.Mode())
 	}
+	return got
 }

@@ -210,12 +210,16 @@ func TestResolveStoreBridgesALinkInTheNoteOnAnotherRefusal(t *testing.T) {
 	}
 }
 
-// TestServeRefusesADocketMakingTheDirectoryReveals covers a store path that
-// reaches an existing docket only once its directory is made, after the
-// permission check found nothing there. Like a -wal stranded after that check,
-// it is served as a refusal rather than ending the server with a reason only
-// the client's log would see, and the docket it reached is not opened.
-func TestServeRefusesADocketMakingTheDirectoryReveals(t *testing.T) {
+// TestResolveStoreRefusesAPathItsMissingDirectoryWouldRedirect covers a store
+// path holding a ".." whose directory is missing, where making the directory
+// would turn it through a link toward a docket the permission check never
+// saw. It is refused at startup, before anything is made, as files that could
+// not be inspected, and the permission check failing on the same path is not
+// reported as a second fault.
+func TestResolveStoreRefusesAPathItsMissingDirectoryWouldRedirect(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs symbolic links")
+	}
 	isolate(t)
 	dir := resolvedTempDir(t)
 	for _, d := range []string{filepath.Join(dir, "real", "sub"), filepath.Join(dir, "real", "new")} {
@@ -238,21 +242,18 @@ func TestServeRefusesADocketMakingTheDirectoryReveals(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolveStore: %v", err)
 	}
-	if len(target.issues) != 0 {
-		t.Fatalf("the permission check saw the docket before the directory was made: %v", target.issues)
+	refusal := target.refusal()
+	if !errors.Is(refusal, store.ErrWALUnchecked) {
+		t.Fatalf("refusal = %v, want the uncheckable-files refusal", refusal)
 	}
-	st, refusal, err := openServed(context.Background(), target)
-	if st != nil {
-		if cerr := st.Close(); cerr != nil {
-			t.Errorf("close: %v", cerr)
-		}
-		t.Fatalf("openServed opened the docket the permission check never saw")
+	if strings.Contains(refusal.Error(), "could not all be checked") {
+		t.Errorf("refusal repeats the fault as a permission-check failure:\n%s", refusal)
 	}
-	if err != nil {
-		t.Fatalf("openServed failed instead of refusing: %v", err)
+	if !strings.Contains(refusal.Error(), "without \"..\"") {
+		t.Errorf("refusal does not say how to name the store instead:\n%s", refusal)
 	}
-	if !errors.Is(refusal, store.ErrPathMoved) || !strings.Contains(refusal.Error(), docket) {
-		t.Errorf("refusal = %v, want ErrPathMoved naming %s", refusal, docket)
+	if _, serr := os.Stat(filepath.Join(dir, "new")); !errors.Is(serr, os.ErrNotExist) {
+		t.Errorf("startup made the missing directory (stat: %v)", serr)
 	}
 }
 

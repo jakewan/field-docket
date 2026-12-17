@@ -85,16 +85,14 @@ func main() {
 // and schema, never from an observation, and served through both tools it
 // reaches the calling agent rather than only the client's log. The header
 // check in resolveStore refuses what a header alone can show; this refuses what
-// only the schema shows. A -wal stranded after resolveStore looked, files
-// that could no longer be inspected, or a path that reached an existing store
-// only once its directory was made, are refused the same way.
+// only the schema shows. A -wal stranded after resolveStore looked, or files
+// that could no longer be inspected, are refused the same way.
 func openServed(ctx context.Context, t storeTarget) (*store.Store, error, error) {
 	st, err := store.Open(ctx, t.path)
 	switch {
 	case errors.Is(err, store.ErrNotAStore):
 		return nil, t.notAStoreError(err, serveRefusal), nil
-	case errors.Is(err, store.ErrStrandedWAL), errors.Is(err, store.ErrWALUnchecked),
-		errors.Is(err, store.ErrPathMoved):
+	case errors.Is(err, store.ErrStrandedWAL), errors.Is(err, store.ErrWALUnchecked):
 		return nil, t.strandedError(err), nil
 	}
 	return st, nil, err
@@ -121,9 +119,8 @@ func (t storeTarget) notAStoreError(cause error, refusing string) error {
 }
 
 // strandedError explains a store path whose -wal opening would delete, or
-// whose files could not be inspected to rule that out, or that led to a store
-// the permission check never saw. The wording is the same on both entry
-// points, since neither opens the store.
+// whose files could not be inspected to rule that out. The wording is the
+// same on both entry points, since neither opens the store.
 func (t storeTarget) strandedError(cause error) error {
 	return fmt.Errorf("the store path %s (%s) is not opened: %w.%s",
 		displayPath(t.path), t.origin(), cause, t.permissionNote())
@@ -378,12 +375,19 @@ func resolveStore(ctx context.Context, flags storeFlags) (storeTarget, error) {
 	// inspection that stops short changes nothing about it and is reported
 	// with it. For any other file it leaves the modes unknown, which is no
 	// basis to serve it.
+	// Where the -wal guard could not inspect the files either, the refusal
+	// already says so, and the permission check failing on the same path is
+	// not reported as a second fault: both resolve the path the same way, so
+	// it is commonly one cause, and the store stays refused whatever the
+	// other was.
 	database, issues, err := store.InspectPermissions(target.path)
 	if err != nil {
 		if !refused {
 			return storeTarget{}, err
 		}
-		target.permErr = err
+		if !errors.Is(target.stranded, store.ErrWALUnchecked) {
+			target.permErr = err
+		}
 	}
 	target.issues, target.resolved = issues, database
 	// The exemption says a store's loose modes are acceptable, which is no

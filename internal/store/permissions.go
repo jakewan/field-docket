@@ -342,7 +342,9 @@ func shellQuote(path string) string {
 // an sqlite3 build that does not resolve links would leave its -journal
 // there — and that hint is given up for not refusing sound stores. A link
 // that leads nowhere has no files to judge and reports nothing; the caller
-// refuses that path on its own account before anything opens it.
+// refuses that path on its own account before anything opens it. A path
+// holding a ".." whose directory is missing is an error, since where it leads
+// cannot be known until the directory is made; StrandedWAL refuses it too.
 //
 // An error comes back with the findings made before it, so a caller that can
 // act without the rest still reports what was found.

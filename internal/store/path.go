@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -46,8 +47,17 @@ func absolutePath(path string) (string, error) {
 // resolveDatabasePath names the database SQLite would open for path, through
 // any symbolic links. Where nothing is at path, the directory is resolved
 // instead, since the -wal SQLite would find is beside the file it would create
-// there; where the directory is missing too, there is nothing to find. A link
-// that leads nowhere is an error, and so refused.
+// there; where the directory is missing too, there is nothing to find yet. A
+// link that leads nowhere is an error, and so refused.
+//
+// A missing directory is refused where the path holds a "..". Creating the
+// store makes the directory the path cleans to, and with "new" missing,
+// "new/../link/../new" cleans to "new": once that exists, the kernel follows
+// "link" to wherever it leads, which may already hold a docket or loose
+// sidecars. Where the path would then lead cannot be known before the
+// directory is made, so no check made beforehand could judge the files it
+// names. Without a "..", making the missing directories leads only into the
+// new, empty ones.
 func resolveDatabasePath(path string) (string, error) {
 	_, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -62,6 +72,11 @@ func resolveDatabasePath(path string) (string, error) {
 		}
 		resolved, derr := filepath.EvalSymlinks(dir)
 		if errors.Is(derr, os.ErrNotExist) {
+			if slices.Contains(strings.FieldsFunc(dir, isPathSeparator), "..") {
+				return "", fmt.Errorf("the directory of %s does not exist, and the path holds a \"..\", "+
+					"so where it leads cannot be known until the directory is made; create the directory "+
+					"first, or name the store without \"..\"", path)
+			}
 			return path, nil
 		}
 		if derr != nil {
@@ -73,6 +88,12 @@ func resolveDatabasePath(path string) (string, error) {
 		return "", err
 	}
 	return filepath.EvalSymlinks(path)
+}
+
+// isPathSeparator is os.IsPathSeparator for a rune, so "/" counts on Windows
+// as well as "\\".
+func isPathSeparator(r rune) bool {
+	return r < 0x80 && os.IsPathSeparator(uint8(r))
 }
 
 // resolvePath names the database SQLite would open for the store path, as an
