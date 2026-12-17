@@ -107,13 +107,7 @@ func UnsafeStoreError(u UnsafeStore) error {
 	}
 	b.WriteString(DescribeIssues(u.Issues))
 	b.WriteString(".")
-	// Without this, an operator who named a link reads a list of files they
-	// never typed, and the copy they make by the name they know takes the
-	// link's target but none of the sidecars beside it.
-	elsewhere := u.leadsElsewhere()
-	if elsewhere {
-		fmt.Fprintf(&b, " The store path leads to %s and these are its files.", u.Resolved)
-	}
+	b.WriteString(PathBridge(u.Path, u.Resolved))
 
 	switch u.Header {
 	case HeaderEmpty:
@@ -169,11 +163,11 @@ func UnsafeStoreError(u UnsafeStore) error {
 	// issues above name resolved files; an entry copied from those would never
 	// match a store reached through a link.
 	database := "the database"
-	if elsewhere {
+	if leadsElsewhere(u.Path, u.Resolved) {
 		database = u.Resolved
 	}
 	fmt.Fprintf(&b, "To copy the docket before touching it, copy %s and any "+
-		"-wal/-shm files beside it; `field-docket snapshot --store %s <destination>` also works, "+
+		"-wal/-shm/-journal files beside it; `field-docket snapshot --store %s <destination>` also works, "+
 		"but it opens the docket to do so. To keep using this docket as it is, list %s under "+
 		"allow_unsafe_permissions in the config file.", database, shellQuote(u.Path), u.Path)
 
@@ -195,12 +189,27 @@ func exemptNotYetAStore(path string) string {
 		"allow_unsafe_permissions in the config file."
 }
 
+// PathBridge is the sentence a refusal adds after naming permission issues,
+// saying where the store path leads, for a path that leads elsewhere through
+// a link; otherwise it is empty. path is the store path as the refusal names
+// it, and resolved what ResolvePath made of it, empty where that failed.
+//
+// Without it, an operator who named a link reads a list of files they never
+// typed, and the copy they make by the name they know takes the link's target
+// but none of the sidecars beside it.
+func PathBridge(path, resolved string) string {
+	if !leadsElsewhere(path, resolved) {
+		return ""
+	}
+	return " The store path leads to " + resolved + " and these are its files."
+}
+
 // leadsElsewhere reports whether the store path names its files through a
 // link, so the files the issues name are not beside the path as written.
 // Compared after cleaning, since "a/./b" names the same file with no link
 // involved.
-func (u UnsafeStore) leadsElsewhere() bool {
-	return u.Resolved != "" && filepath.Clean(u.Path) != u.Resolved
+func leadsElsewhere(path, resolved string) bool {
+	return resolved != "" && filepath.Clean(path) != resolved
 }
 
 // DescribeIssues renders issues for an operator-facing message, one clause
@@ -260,11 +269,13 @@ func shellQuote(path string) string {
 // symbolic links, because SQLite resolves the path before it names its
 // sidecars; the findings name them by that resolved absolute path, since they
 // are the files the operator repairs. Files beside a link at the store path
-// are not inspected: SQLite never opens them, so a loose one there does not
-// refuse a store whose own files are sound, though it may hint that something
-// outside this program has been at work nearby. A link that leads nowhere has
-// no files to judge and reports nothing; the caller refuses that path on its
-// own account before anything opens it.
+// are not inspected: the SQLite field-docket runs never opens them, so a
+// loose one there does not refuse a store whose own files are sound. One may
+// still hint that something outside this program has been at work nearby —
+// an sqlite3 build that does not resolve links would leave its -journal
+// there — and that hint is given up for not refusing sound stores. A link
+// that leads nowhere has no files to judge and reports nothing; the caller
+// refuses that path on its own account before anything opens it.
 //
 // An error comes back with the findings made before it, so a caller that can
 // act without the rest still reports what was found.

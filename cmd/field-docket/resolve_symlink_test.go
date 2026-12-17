@@ -69,7 +69,7 @@ func TestResolveStoreRefusesALinkedStoreByTheFilesItLeadsTo(t *testing.T) {
 		{"field-docket snapshot --store " + link + " <destination>", "snapshots by the store path as given"},
 		{"list " + link + " under allow_unsafe_permissions", "names the path the exemption is matched by"},
 		{"The store path leads to " + target + " and", "says where the store path leads"},
-		{"copy " + target + " and any", "names the files to copy, not the link"},
+		{"copy " + target + " and any -wal/-shm/-journal files", "names the files to copy, not the link"},
 	} {
 		if !strings.Contains(msg, want.fragment) {
 			t.Errorf("refusal %s (want %q); it read:\n%s", want.why, want.fragment, msg)
@@ -105,7 +105,7 @@ func TestResolveStoreSaysNothingOfWhereAnUnlinkedStorePathLeads(t *testing.T) {
 	if strings.Contains(msg, "leads to") {
 		t.Errorf("refusal says where a store path leads that is no link:\n%s", msg)
 	}
-	if !strings.Contains(msg, "copy the database and any -wal/-shm files beside it") {
+	if !strings.Contains(msg, "copy the database and any -wal/-shm/-journal files beside it") {
 		t.Errorf("copy advice changed for an unlinked store:\n%s", msg)
 	}
 }
@@ -171,5 +171,41 @@ func TestResolveStoreGivesOneAccountOfALinkLeadingNowhere(t *testing.T) {
 	}
 	if strings.Contains(refusal.Error(), "could not all be checked") {
 		t.Errorf("refusal repeats the fault as a permission-check failure:\n%s", refusal)
+	}
+}
+
+// TestResolveStoreBridgesALinkInTheNoteOnAnotherRefusal covers the permission
+// findings carried into a refusal that stands in place of the permission one,
+// here a store path that is a link to a file that is no store. The findings
+// name the file the link leads to, so the note says where that is.
+func TestResolveStoreBridgesALinkInTheNoteOnAnotherRefusal(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file mode bits are synthesised on Windows")
+	}
+	isolate(t)
+	dir := resolvedTempDir(t)
+	target := filepath.Join(dir, "notes.txt")
+	if err := os.WriteFile(target, []byte("not a database, and long enough to have a header to read"), 0o644); err != nil {
+		t.Fatalf("write target: %v", err)
+	}
+	link := filepath.Join(dir, "field-docket.db")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	resolved, err := resolveStore(context.Background(), storeFlags{store: link})
+	if err != nil {
+		t.Fatalf("resolve store: %v", err)
+	}
+	refusal := resolved.refusal()
+	if !errors.Is(refusal, store.ErrNotAStore) {
+		t.Fatalf("refusal = %v, want the not-a-store refusal", refusal)
+	}
+	msg := refusal.Error()
+	if !strings.Contains(msg, target+" has mode 0644") {
+		t.Fatalf("note does not carry the target's loose mode:\n%s", msg)
+	}
+	if !strings.Contains(msg, "The store path leads to "+target+" and") {
+		t.Errorf("note names the target's files without saying the store path leads there:\n%s", msg)
 	}
 }

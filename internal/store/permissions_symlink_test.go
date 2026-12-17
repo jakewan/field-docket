@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -277,5 +278,47 @@ func TestCheckPermissionsPassesALinkLeadingNowhere(t *testing.T) {
 	}
 	if len(issues) != 0 {
 		t.Errorf("reported %v for a link leading nowhere", issues)
+	}
+}
+
+// TestUnsafeStoreErrorSaysWhereALinkedStorePathLeads covers the sentence
+// bridging the store path an operator gave to the file its issues are beside.
+// It appears whatever the header showed, since every branch names those
+// files, and only where the two differ: a spelling that names the same file
+// with no link, or a path that could not be resolved, reads as it always has.
+func TestUnsafeStoreErrorSaysWhereALinkedStorePathLeads(t *testing.T) {
+	const real = "/state/real/field-docket.db"
+	headers := []HeaderKind{HeaderMarked, HeaderEmpty, HeaderAbsent, HeaderUnmarked, HeaderUnknown}
+
+	cases := []struct {
+		name     string
+		path     string
+		resolved string
+		want     bool
+	}{
+		{name: "a link to another file", path: "/state/field-docket.db", resolved: real, want: true},
+		{name: "the same file spelled uncleanly", path: "/state/real/./field-docket.db", resolved: real, want: false},
+		{name: "the file itself", path: real, resolved: real, want: false},
+		{name: "a path that could not be resolved", path: "/state/field-docket.db", resolved: "", want: false},
+	}
+
+	for _, tc := range cases {
+		for _, header := range headers {
+			t.Run(tc.name+"/"+header.String(), func(t *testing.T) {
+				msg := UnsafeStoreError(UnsafeStore{
+					Path:       tc.path,
+					Resolved:   tc.resolved,
+					Header:     header,
+					HeaderErr:  errors.New("unreadable"),
+					PathAdvice: "check the store path",
+					Issues:     []PermissionIssue{{Path: real + "-wal", Mode: 0o644}},
+				}).Error()
+
+				bridge := "The store path leads to " + real + " and these are its files."
+				if got := strings.Contains(msg, bridge); got != tc.want {
+					t.Errorf("bridge present = %v, want %v; it read:\n%s", got, tc.want, msg)
+				}
+			})
+		}
 	}
 }

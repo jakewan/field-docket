@@ -138,7 +138,7 @@ func (t storeTarget) permissionNote() string {
 		note += " Its files are also reachable by more than their owner: " + store.DescribeIssues(t.issues) +
 			"; field-docket creates a store 0600 and never loosens a mode, so a looser one traces to something " +
 			"outside it, and if this path is where your docket was, something outside field-docket replaced or " +
-			"altered this file."
+			"altered this file." + store.PathBridge(displayPath(t.path), t.resolved)
 	}
 	return note
 }
@@ -217,6 +217,11 @@ type storeTarget struct {
 	// header had already refused the file.
 	issues  []store.PermissionIssue
 	permErr error
+
+	// resolved is the database the store path leads to, which the issues
+	// name files beside, set where there are issues and empty where it could
+	// not be named. A refusal naming the issues says where that is.
+	resolved string
 }
 
 // refusal is why the store must not be opened, or nil when it may be.
@@ -378,6 +383,15 @@ func resolveStore(ctx context.Context, flags storeFlags) (storeTarget, error) {
 		target.permErr = err
 	}
 	target.issues = issues
+	if len(issues) > 0 {
+		// Resolved again rather than handed back by the check. The issues were
+		// found beside this file, so this fails, or names another, only if the
+		// path changed since — the check-to-open window already accepted —
+		// and a refusal without it still names every file it found.
+		if resolved, rerr := store.ResolvePath(target.path); rerr == nil {
+			target.resolved = resolved
+		}
+	}
 	// The exemption says a store's loose modes are acceptable, which is no
 	// reason to serve a file refused for something else, so it is not
 	// consulted for one.
@@ -390,16 +404,9 @@ func resolveStore(ctx context.Context, flags storeFlags) (storeTarget, error) {
 		return storeTarget{}, err
 	}
 	if !exempt {
-		// The issues were found beside this file, so naming it can only fail
-		// if the path was relinked since; the message then goes without it
-		// rather than refusing on a second account.
-		resolved, rerr := store.ResolvePath(target.path)
-		if rerr != nil {
-			resolved = ""
-		}
 		target.unusable = store.UnsafeStoreError(store.UnsafeStore{
 			Path:       displayPath(target.path),
-			Resolved:   resolved,
+			Resolved:   target.resolved,
 			Header:     target.header,
 			HeaderErr:  target.headerErr,
 			PathAdvice: target.pathAdvice(),
