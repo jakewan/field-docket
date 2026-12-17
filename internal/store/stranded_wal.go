@@ -94,6 +94,17 @@ func strandedWAL(path string, stat func(string) (os.FileInfo, error)) error {
 // there; where the directory is missing too, there is nothing to find. A link
 // that leads nowhere is an error, and so refused.
 func resolveDatabasePath(path string) (string, error) {
+	// Made absolute so the refusal names files an operator elsewhere can find.
+	// The working directory is prefixed rather than filepath.Abs used, which
+	// would clean "a/.." lexically before the links are resolved, when the
+	// kernel resolves ".." from wherever a link "a" points.
+	if !filepath.IsAbs(path) {
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		path = wd + string(filepath.Separator) + path
+	}
 	_, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		dir, derr := filepath.EvalSymlinks(filepath.Dir(path))

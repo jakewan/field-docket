@@ -364,3 +364,25 @@ func symlink(t *testing.T, oldname, newname string) {
 		t.Fatalf("symlink: %v", err)
 	}
 }
+
+// TestStrandedWALNamesFilesByAbsolutePath covers a store path given relative
+// to the directory the server started in. The operator reading the refusal is
+// elsewhere, so a relative name would not say which files to copy.
+func TestStrandedWALNamesFilesByAbsolutePath(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	writeFileAt(t, "field-docket.db", nil)
+	writeFileAt(t, "field-docket.db-wal", strandedWALBytes(t))
+
+	err := StrandedWAL("field-docket.db")
+	if !errors.Is(err, ErrStrandedWAL) {
+		t.Fatalf("StrandedWAL = %v, want ErrStrandedWAL", err)
+	}
+	real, rerr := filepath.EvalSymlinks(dir)
+	if rerr != nil {
+		t.Fatalf("resolve temp dir: %v", rerr)
+	}
+	if want := filepath.Join(real, "field-docket.db-wal"); !strings.Contains(err.Error(), want) {
+		t.Errorf("refusal does not name %s: %v", want, err)
+	}
+}
