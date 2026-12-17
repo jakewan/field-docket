@@ -181,6 +181,16 @@ func TestStrandedWALRefusesWhatSQLiteWouldDelete(t *testing.T) {
 				want:   []string{filepath.Join("real", "field-docket.db-wal"), "is empty"},
 			},
 			{
+				name: "a link at the store path that leads nowhere",
+				setup: func(t *testing.T, dir string) (string, string) {
+					path := filepath.Join(dir, "field-docket.db")
+					symlink(t, filepath.Join(dir, "nowhere.db"), path)
+					return path, ""
+				},
+				refuse: true,
+				want:   []string{"could not check"},
+			},
+			{
 				name: "a link to an empty database with a -wal only beside the link",
 				setup: func(t *testing.T, dir string) (string, string) {
 					target := filepath.Join(dir, "real", "field-docket.db")
