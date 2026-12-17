@@ -709,3 +709,70 @@ func snapshotDir(t *testing.T, dir string) map[string]string {
 	}
 	return got
 }
+
+// TestOpenMakesNoDirectoryTheKernelDoesNotReach covers a store path holding a
+// link then a "..", whose directory exists where the kernel resolves it but
+// not where the path is cleaned as text. The kernel takes the ".." from where
+// the link leads, so the store's directory is the one under the link's
+// target; the cleaned spelling names an unrelated directory, which Open must
+// neither create nor be stopped by.
+func TestOpenMakesNoDirectoryTheKernelDoesNotReach(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs symbolic links")
+	}
+	for _, tc := range []struct {
+		name string
+		// atCleaned is what stands at the cleaned spelling's directory.
+		atCleaned func(t *testing.T, p string)
+	}{
+		{name: "nothing", atCleaned: func(*testing.T, string) {}},
+		{name: "a regular file", atCleaned: func(t *testing.T, p string) {
+			if err := os.WriteFile(p, nil, 0o600); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := realTempDir(t)
+			for _, d := range []string{filepath.Join(dir, "a", "b"), filepath.Join(dir, "a", "state"), filepath.Join(dir, "x")} {
+				if err := os.MkdirAll(d, 0o700); err != nil {
+					t.Fatalf("mkdir: %v", err)
+				}
+			}
+			symlink(t, filepath.Join(dir, "a", "b"), filepath.Join(dir, "x", "link"))
+			cleaned := filepath.Join(dir, "x", "state")
+			tc.atCleaned(t, cleaned)
+			before := snapshotDir(t, filepath.Join(dir, "x"))
+
+			// Concatenated, since filepath.Join would clean the ".." away.
+			st, err := Open(context.Background(), dir+"/x/link/../state/field-docket.db")
+			if err != nil {
+				t.Fatalf("Open = %v, want the store served where the kernel leads", err)
+			}
+			if cerr := st.Close(); cerr != nil {
+				t.Errorf("close: %v", cerr)
+			}
+			if _, serr := os.Stat(filepath.Join(dir, "a", "state", "field-docket.db")); serr != nil {
+				t.Errorf("the store is not where the link and \"..\" lead: %v", serr)
+			}
+			if after := snapshotDir(t, filepath.Join(dir, "x")); !maps.Equal(before, after) {
+				t.Errorf("the directory the cleaned spelling names changed: before %v, after %v", before, after)
+			}
+		})
+	}
+}
+
+// TestOpenRefusesALastDotDotWhoseDirectoryIsMissing covers a store path that
+// ends in ".." under a directory that does not exist. Where it leads cannot be
+// known until that directory is made, as for a ".." earlier in the path, so it
+// is refused before anything is created.
+func TestOpenRefusesALastDotDotWhoseDirectoryIsMissing(t *testing.T) {
+	dir := realTempDir(t)
+	_, err := Open(context.Background(), dir+"/new/..")
+	if !errors.Is(err, ErrWALUnchecked) {
+		t.Errorf("Open = %v, want ErrWALUnchecked", err)
+	}
+	if _, serr := os.Lstat(filepath.Join(dir, "new")); !errors.Is(serr, os.ErrNotExist) {
+		t.Errorf("a directory was made before the refusal: %v", serr)
+	}
+}

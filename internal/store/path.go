@@ -61,18 +61,12 @@ func absolutePath(path string) (string, error) {
 func resolveDatabasePath(path string) (string, error) {
 	_, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		// Split at the last separator rather than with filepath.Dir, which
-		// cleans "a/.." away before EvalSymlinks can follow the link "a".
-		i := strings.LastIndex(path, string(filepath.Separator))
-		dir, base := path[:i], path[i+1:]
-		// A file at the root leaves only the volume name: "" here, "C:" on
-		// Windows, which would name the working directory, not the root.
-		if dir == filepath.VolumeName(path) {
-			dir += string(filepath.Separator)
-		}
+		dir, base := splitDir(path)
 		resolved, derr := filepath.EvalSymlinks(dir)
 		if errors.Is(derr, os.ErrNotExist) {
-			if slices.Contains(strings.FieldsFunc(dir, isPathSeparator), "..") {
+			// The final component counts too: "new/.." leads wherever "new"
+			// turns out to be once it is made.
+			if slices.Contains(strings.FieldsFunc(path, isPathSeparator), "..") {
 				return "", fmt.Errorf("the directory of %s does not exist, and the path holds a \"..\", "+
 					"so where it leads cannot be known until the directory is made; create the directory "+
 					"first, or name the store without \"..\"", path)
@@ -88,6 +82,21 @@ func resolveDatabasePath(path string) (string, error) {
 		return "", err
 	}
 	return filepath.EvalSymlinks(path)
+}
+
+// splitDir splits an absolute path at its last separator into the directory
+// and the final component, without cleaning. filepath.Dir cleans, and so
+// removes "a/.." before anything can follow the link "a", naming a directory
+// the kernel never reaches.
+func splitDir(path string) (dir, base string) {
+	i := strings.LastIndex(path, string(filepath.Separator))
+	dir, base = path[:i], path[i+1:]
+	// A file at the root leaves only the volume name: "" here, "C:" on
+	// Windows, which would name the working directory, not the root.
+	if dir == filepath.VolumeName(path) {
+		dir += string(filepath.Separator)
+	}
+	return dir, base
 }
 
 // isPathSeparator is os.IsPathSeparator for a rune, so "/" counts on Windows
