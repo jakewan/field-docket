@@ -218,9 +218,9 @@ type storeTarget struct {
 	issues  []store.PermissionIssue
 	permErr error
 
-	// resolved is the database the store path leads to, which the issues
-	// name files beside, set where there are issues and empty where it could
-	// not be named. A refusal naming the issues says where that is.
+	// resolved is the database the store path led to when its files were
+	// inspected, which the issues name files beside, or empty where none was.
+	// A refusal naming the issues says where that is.
 	resolved string
 }
 
@@ -375,23 +375,14 @@ func resolveStore(ctx context.Context, flags storeFlags) (storeTarget, error) {
 	// inspection that stops short changes nothing about it and is reported
 	// with it. For any other file it leaves the modes unknown, which is no
 	// basis to serve it.
-	issues, err := store.CheckPermissions(target.path)
+	database, issues, err := store.InspectPermissions(target.path)
 	if err != nil {
 		if !refused {
 			return storeTarget{}, err
 		}
 		target.permErr = err
 	}
-	target.issues = issues
-	if len(issues) > 0 {
-		// Resolved again rather than handed back by the check. The issues were
-		// found beside this file, so this fails, or names another, only if the
-		// path changed since — the check-to-open window already accepted —
-		// and a refusal without it still names every file it found.
-		if resolved, rerr := store.ResolvePath(target.path); rerr == nil {
-			target.resolved = resolved
-		}
-	}
+	target.issues, target.resolved = issues, database
 	// The exemption says a store's loose modes are acceptable, which is no
 	// reason to serve a file refused for something else, so it is not
 	// consulted for one.

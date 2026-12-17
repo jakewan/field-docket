@@ -48,10 +48,9 @@ type UnsafeStore struct {
 	// HeaderErr is why the header could not be read, for HeaderUnknown.
 	HeaderErr error
 
-	// Resolved is the database the store path leads to through any symbolic
-	// links, as ResolvePath names it, or empty where it could not be named.
-	// The issues name files beside it, so where it is not Path the message
-	// says so.
+	// Resolved is the database InspectPermissions named alongside the
+	// issues, which are beside it, or empty where it named none. Where it is
+	// not Path the message says so.
 	Resolved string
 
 	// PathAdvice tells the operator how to check that Path is the store they
@@ -212,7 +211,7 @@ func exemptNotYetAStore(path string, issues []PermissionIssue) string {
 // PathBridge is the sentence a refusal adds after naming permission issues,
 // saying where the store path leads, for a path that leads elsewhere through
 // a link; otherwise it is empty. path is the store path as the refusal names
-// it, and resolved what ResolvePath made of it, empty where that failed.
+// it, and resolved the database InspectPermissions named, empty for none.
 //
 // Without it, an operator who named a link reads a list of files they never
 // typed, and the copy they make by the name they know takes the link's target
@@ -341,16 +340,27 @@ func shellQuote(path string) string {
 // that refuses every store on a fresh run. The confidentiality boundary this
 // package rests on does not exist there; the README says so under "Platforms".
 func CheckPermissions(path string) ([]PermissionIssue, error) {
+	_, issues, err := InspectPermissions(path)
+	return issues, err
+}
+
+// InspectPermissions is CheckPermissions, also naming the database the store
+// path led to when its files were inspected, which the findings are beside,
+// or "" where none was inspected. A refusal that says where the path leads
+// takes it from here rather than resolving the path again, since a link
+// pointed elsewhere in between would have it name one file and list
+// another's findings.
+func InspectPermissions(path string) (database string, issues []PermissionIssue, err error) {
 	if runtime.GOOS == "windows" {
-		return nil, nil
+		return "", nil, nil
 	}
 
-	db, err := ResolvePath(path)
+	db, err := resolvePath(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return "", nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("inspecting %s: %w", path, err)
+		return "", nil, fmt.Errorf("inspecting %s: %w", path, err)
 	}
 
 	// -journal belongs here even though this server never produces one: it runs
@@ -358,7 +368,7 @@ func CheckPermissions(path string) ([]PermissionIssue, error) {
 	// the files, and an out-of-band sqlite3 session in the default rollback mode
 	// leaves a -journal holding page images of the store's contents. Keep the
 	// database first — the sidecar branch below is keyed on position.
-	issues := make([]PermissionIssue, 0, 4)
+	issues = make([]PermissionIssue, 0, 4)
 	for i, p := range []string{db, db + "-wal", db + "-shm", db + "-journal"} {
 		// Lstat, not Stat, for the sidecars: a sidecar replaced by a link
 		// reports its target's mode, so following the link would clear a store
@@ -376,7 +386,7 @@ func CheckPermissions(path string) ([]PermissionIssue, error) {
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
-			return issues, fmt.Errorf("inspecting %s: %w", p, err)
+			return db, issues, fmt.Errorf("inspecting %s: %w", p, err)
 		}
 
 		if info.Mode()&os.ModeSymlink != 0 {
@@ -387,5 +397,5 @@ func CheckPermissions(path string) ([]PermissionIssue, error) {
 			issues = append(issues, PermissionIssue{Path: p, Mode: perm})
 		}
 	}
-	return issues, nil
+	return db, issues, nil
 }

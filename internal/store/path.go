@@ -75,12 +75,12 @@ func resolveDatabasePath(path string) (string, error) {
 	return filepath.EvalSymlinks(path)
 }
 
-// ResolvePath names the database SQLite would open for the store path, as an
+// resolvePath names the database SQLite would open for the store path, as an
 // absolute path through any symbolic links: the file whose -wal, -shm and
 // -journal sit beside it, and so the one an operator repairs or copies. A
 // link that leads nowhere is an error satisfying errors.Is(err,
 // os.ErrNotExist).
-func ResolvePath(path string) (string, error) {
+func resolvePath(path string) (string, error) {
 	abs, err := absolutePath(path)
 	if err != nil {
 		return "", err

@@ -369,3 +369,39 @@ func TestUnsafeStoreErrorSaysASnapshotWaitsOnALinkedSidecar(t *testing.T) {
 		})
 	}
 }
+
+// TestInspectPermissionsNamesTheDatabaseItInspected covers the database the
+// permission scan reports alongside its findings: the file the store path led
+// to when the scan ran, so a refusal saying where the path leads names the
+// same file its findings are beside, even if the link is pointed elsewhere
+// afterwards.
+func TestInspectPermissionsNamesTheDatabaseItInspected(t *testing.T) {
+	requirePOSIXModes(t)
+
+	dir := realTempDir(t)
+	target := filepath.Join(dir, "field-docket.db")
+	closedStoreAt(t, target)
+	chmod(t, target, 0o644)
+	link := filepath.Join(dir, "linked.db")
+	symlink(t, target, link)
+
+	database, issues, err := InspectPermissions(link)
+	if err != nil {
+		t.Fatalf("inspect permissions: %v", err)
+	}
+	if database != target {
+		t.Errorf("database = %q, want the link's target %q", database, target)
+	}
+	if len(issues) != 1 || issues[0].Path != target {
+		t.Errorf("issues = %v, want the target's loose mode", issues)
+	}
+
+	t.Run("a link leading nowhere", func(t *testing.T) {
+		nowhere := filepath.Join(dir, "nowhere.db")
+		symlink(t, filepath.Join(dir, "missing.db"), nowhere)
+		database, issues, err := InspectPermissions(nowhere)
+		if err != nil || len(issues) != 0 || database != "" {
+			t.Errorf("got (%q, %v, %v), want no database, no findings and no error", database, issues, err)
+		}
+	})
+}
