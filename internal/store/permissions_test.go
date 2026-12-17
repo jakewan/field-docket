@@ -343,19 +343,39 @@ func TestUnsafeStoreErrorPrintsNoCommandItCannotCarry(t *testing.T) {
 	const bad = "/srv/docket\xff/field-docket.db"
 	for _, tc := range []struct {
 		name, path, resolved string
+		// carried is a loose file whose name arrives intact, which still gets
+		// a chmod to paste.
+		carried string
 	}{
 		{name: "the store path", path: bad},
 		{name: "the file a valid link leads to", path: "/srv/linked.db", resolved: bad},
+		{name: "beside an intact loose file", path: bad, carried: "/srv/intact.db-wal"},
 	} {
 		for _, header := range []HeaderKind{HeaderMarked, HeaderEmpty, HeaderAbsent, HeaderUnmarked, HeaderUnknown} {
 			t.Run(tc.name+"/"+header.String(), func(t *testing.T) {
-				msg := UnsafeStoreError(UnsafeStore{Path: tc.path, Resolved: tc.resolved, Header: header, Issues: []PermissionIssue{
-					{Path: bad, Mode: 0o644},
-				}}).Error()
+				issues := []PermissionIssue{{Path: bad, Mode: 0o644}}
+				if tc.carried != "" {
+					issues = append(issues, PermissionIssue{Path: tc.carried, Mode: 0o644})
+				}
+				msg := UnsafeStoreError(UnsafeStore{Path: tc.path, Resolved: tc.resolved, Header: header, Issues: issues}).Error()
+				var chmods []string
 				for _, line := range strings.Split(msg, "\n") {
 					if strings.Contains(line, "chmod 0600") && strings.Contains(line, "\xff") {
 						t.Errorf("prints a chmod JSON cannot carry: %q", line)
 					}
+					if strings.HasPrefix(line, "    chmod") {
+						chmods = append(chmods, line)
+					}
+				}
+				// A command line holds only what a shell can run: a
+				// placeholder there would be read as a redirection.
+				for _, line := range chmods {
+					if strings.ContainsAny(line, "<>") {
+						t.Errorf("prints a command that cannot run: %q", line)
+					}
+				}
+				if tc.carried != "" && !slices.Contains(chmods, "    chmod 0600 "+tc.carried) {
+					t.Errorf("withholds the chmod for the intact file %s; command lines: %q", tc.carried, chmods)
 				}
 				if strings.Contains(msg, "--store "+shellQuote(bad)) {
 					t.Errorf("prints a snapshot command JSON cannot carry:\n%s", msg)

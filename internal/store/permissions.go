@@ -330,24 +330,21 @@ func snapshotStore(path string) string {
 
 // writeRepair appends the remedy for issues: one chmod for every file whose
 // mode is loose, and a note for each symbolic link, which chmod must not touch.
-// Where a file to repair is not intact, the chmod keeps its shape with a
-// placeholder for the files and says why.
+// A loose file that is not intact is left out of the chmod and said to need
+// repairing by hand, so the command holds only what it can carry.
 func writeRepair(b *strings.Builder, issues []PermissionIssue, lead string) {
 	var repair []string
 	var links []string
-	carried := true
+	withheld := false
 	for _, issue := range issues {
-		if issue.Symlink {
+		switch {
+		case issue.Symlink:
 			links = append(links, issue.Path)
-			continue
+		case !intact(issue.Path):
+			withheld = true
+		default:
+			repair = append(repair, shellQuote(issue.Path))
 		}
-		carried = carried && intact(issue.Path)
-		repair = append(repair, shellQuote(issue.Path))
-	}
-	if !carried {
-		fmt.Fprintf(b, "%s\n    chmod 0600 <each loose file named above>\n A name among them is not valid UTF-8, "+
-			"which this message cannot carry intact, so they are not printed here to paste.\n", lead)
-		repair = nil
 	}
 
 	// One command, ending the sentence before the paths so no punctuation abuts
@@ -356,6 +353,19 @@ func writeRepair(b *strings.Builder, issues []PermissionIssue, lead string) {
 	// and the next refusal names a file they believe they repaired.
 	if len(repair) > 0 {
 		fmt.Fprintf(b, "%s\n    chmod 0600 %s\n", lead, strings.Join(repair, " "))
+	}
+	if withheld {
+		hedge := "Give"
+		if lead == repairLeadIfADocket {
+			hedge = "If it is a docket, give"
+		}
+		also := ""
+		if len(repair) > 0 {
+			also = " as well"
+		}
+		fmt.Fprintf(b, " %s mode 0600 by hand%s to each loose file named above whose name is not valid UTF-8, "+
+			"then start again: this message cannot carry such a name intact, so none is printed in a command to paste.\n",
+			hedge, also)
 	}
 	for _, link := range links {
 		fmt.Fprintf(b, " %s is a symbolic link and needs replacing by hand with the file it "+
