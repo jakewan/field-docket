@@ -88,7 +88,9 @@ func resolveDatabasePath(path string) (string, error) {
 // removes "a/.." before anything can follow the link "a", naming a directory
 // the kernel never reaches.
 func splitDir(path string) (dir, base string) {
-	i := strings.LastIndex(path, string(filepath.Separator))
+	// Either separator, since Windows takes "/" as well as "\\", and a path
+	// given with only "/" there would otherwise find none.
+	i := strings.LastIndexFunc(path, isPathSeparator)
 	dir, base = path[:i], path[i+1:]
 	// A file at the root leaves only the volume name: "" here, "C:" on
 	// Windows, which would name the working directory, not the root.
