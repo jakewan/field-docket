@@ -175,12 +175,13 @@ func UnsafeStoreError(u UnsafeStore) error {
 	// Both the snapshot and the exemption go through SQLite's open, which
 	// opens its sidecars with O_NOFOLLOW (unixOpen, and the -shm open), so
 	// neither is offered as working while one is a symbolic link. A linked
-	// -journal can stop the open too: where what it leads to is a non-empty
-	// file, SQLite takes it as a journal to roll back and cannot open it
-	// (hasHotJournal, which passes over it in other cases, such as an empty
-	// target or a database with no pages). TestSnapshotFailsThroughALinkedSidecar
-	// pins the failing cases; were they to stop failing, the refusal would
-	// only be withholding remedies that work.
+	// -journal can stop the open too (hasHotJournal): on a database with
+	// pages, where what it leads to is a non-empty file or anything but a
+	// regular file, SQLite takes it as a journal to roll back and cannot open
+	// it through the link. It passes over a link to an empty file or to
+	// nothing, and on a database with no pages deletes the link instead.
+	// TestSnapshotFailsThroughALinkedSidecar pins the failing cases; were they
+	// to stop failing, the refusal would only be withholding remedies that work.
 	fmt.Fprintf(&b, "To copy the docket before touching it, copy %s and any -wal/-shm/-journal files beside it", database)
 	switch {
 	// A store path that cannot be listed is one this message cannot carry

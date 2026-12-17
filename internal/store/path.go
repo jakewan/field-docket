@@ -50,11 +50,10 @@ func absolutePath(path string) (string, error) {
 // there; where the directory is missing too, there is nothing to find yet. A
 // link that leads nowhere is an error, and so refused.
 //
-// A missing directory is refused where the path holds a "..". Creating the
-// store makes the directory the path cleans to, and with "new" missing,
-// "new/../link/../new" cleans to "new": once that exists, the kernel follows
-// "link" to wherever it leads, which may already hold a docket or loose
-// sidecars. Where the path would then lead cannot be known before the
+// A missing directory is refused where the path holds a "..". With "new"
+// missing, "new/../link/../new" names nothing yet, but once "new" exists,
+// whoever makes it, the kernel follows "link" to wherever it leads, which may
+// already hold a docket or loose sidecars. Where the path would then lead cannot be known before the
 // directory is made, so no check made beforehand could judge the files it
 // names. Without a "..", making the missing directories leads only into the
 // new, empty ones.

@@ -600,9 +600,9 @@ func TestOpenKeepsToTheDirectoryItWasOpenedIn(t *testing.T) {
 }
 
 // TestOpenRefusesAPathItsMissingDirectoryWouldRedirect covers a path holding
-// a ".." whose directory is missing. Making that directory, which is the one
-// the path cleans to, can turn the same spelling through a link toward files
-// no check could see beforehand: an existing docket, or loose sidecars SQLite
+// a ".." whose directory is missing. Once that directory exists, whoever
+// makes it, the same spelling can turn through a link toward files no check
+// could see beforehand: an existing docket, or loose sidecars SQLite
 // would adopt for a database created beside them. So Open refuses before it
 // makes anything.
 func TestOpenRefusesAPathItsMissingDirectoryWouldRedirect(t *testing.T) {
