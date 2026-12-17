@@ -1,12 +1,14 @@
 package store
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // TestUnsafeStoreErrorTellsTheOperatorWhatToDo covers the message an operator
@@ -420,5 +422,44 @@ func TestUnsafeStoreErrorShowsEveryCharacterOfTheEntry(t *testing.T) {
 				t.Errorf("the entry %q holds a character that does not show, at byte %d", entry, i)
 			}
 		})
+	}
+}
+
+// TestUnsafeStoreErrorNamesEveryFileUnambiguouslyThroughJSON covers a refusal
+// naming a file whose name is not valid UTF-8, reached through a store path
+// that is. The refusal reaches the caller as JSON text, which carries such a
+// byte as U+FFFD, so a name printed as it is would arrive as another name,
+// perhaps another file's — in the list of findings, in where the path leads,
+// and in the instruction to replace a link. Each such name is shown escaped,
+// and said to be.
+func TestUnsafeStoreErrorNamesEveryFileUnambiguouslyThroughJSON(t *testing.T) {
+	const db = "/srv/docket\xff/field-docket.db"
+	for _, tc := range []struct {
+		name  string
+		issue PermissionIssue
+	}{
+		{name: "a linked -shm", issue: PermissionIssue{Path: db + "-shm", Symlink: true}},
+		{name: "a loose -wal", issue: PermissionIssue{Path: db + "-wal", Mode: 0o644}},
+	} {
+		for _, header := range []HeaderKind{HeaderMarked, HeaderEmpty, HeaderAbsent, HeaderUnmarked, HeaderUnknown} {
+			t.Run(tc.name+"/"+header.String(), func(t *testing.T) {
+				msg := UnsafeStoreError(UnsafeStore{Path: "/srv/alias.db", Resolved: db, Header: header,
+					Issues: []PermissionIssue{tc.issue}}).Error()
+				wire, err := json.Marshal(msg)
+				if err != nil {
+					t.Fatalf("marshal: %v", err)
+				}
+				var got string
+				if uerr := json.Unmarshal(wire, &got); uerr != nil {
+					t.Fatalf("unmarshal: %v", uerr)
+				}
+				if strings.ContainsRune(got, utf8.RuneError) {
+					t.Errorf("a name arrives with U+FFFD in it, so as another name:\n%s", got)
+				}
+				if !strings.Contains(got, strconv.Quote(tc.issue.Path)) {
+					t.Errorf("does not show %s escaped:\n%s", strconv.Quote(tc.issue.Path), got)
+				}
+			})
+		}
 	}
 }

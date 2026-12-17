@@ -35,9 +35,9 @@ type PermissionIssue struct {
 // String renders an issue for an operator-facing message.
 func (p PermissionIssue) String() string {
 	if p.Symlink {
-		return fmt.Sprintf("%s is a symbolic link", p.Path)
+		return fmt.Sprintf("%s is a symbolic link", shown(p.Path))
 	}
-	return fmt.Sprintf("%s has mode %04o", p.Path, p.Mode.Perm())
+	return fmt.Sprintf("%s has mode %04o", shown(p.Path), p.Mode.Perm())
 }
 
 // UnsafeStore is a store path whose files are reachable beyond their owner,
@@ -283,7 +283,7 @@ func PathBridge(path, resolved string) string {
 	if !LeadsElsewhere(path, resolved) {
 		return ""
 	}
-	return " The store path leads to " + resolved + " and these are its files."
+	return " The store path leads to " + shown(resolved) + " and these are its files."
 }
 
 // LeadsElsewhere reports whether the store path names its files through a
@@ -316,6 +316,17 @@ func DescribeIssues(issues []PermissionIssue) string {
 		parts = append(parts, issue.String())
 	}
 	return strings.Join(parts, "; ")
+}
+
+// shown is path as a refusal names it: as it is where it is intact, and
+// otherwise written with Go's escapes and said to be, so that a byte the
+// message cannot carry arrives as an escape rather than as U+FFFD, which would
+// make it another name, perhaps another file's.
+func shown(path string) string {
+	if intact(path) {
+		return path
+	}
+	return strconv.Quote(path) + " (escaped, since the name is not valid UTF-8)"
 }
 
 // intact reports whether path reaches the operator as it is. A refusal
@@ -368,7 +379,7 @@ func writeRepair(b *strings.Builder, issues []PermissionIssue, lead string) {
 	}
 	for _, link := range links {
 		fmt.Fprintf(b, " %s is a symbolic link and needs replacing by hand with the file it "+
-			"stands in for; changing its mode would affect whatever it points at instead.\n", link)
+			"stands in for; changing its mode would affect whatever it points at instead.\n", shown(link))
 	}
 }
 
