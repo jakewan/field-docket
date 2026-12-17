@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+
+	"github.com/goccy/go-yaml"
 )
 
 // PermissionIssue names one store file reachable by someone other than its
@@ -176,12 +178,12 @@ func UnsafeStoreError(u UnsafeStore) error {
 	if blocksOpen(u.Issues) {
 		fmt.Fprintf(&b, ". SQLite will not open a docket whose -wal or -shm is a symbolic link, so neither "+
 			"`field-docket snapshot --store %s <destination>` nor listing %s under allow_unsafe_permissions "+
-			"will work until each link named above is replaced.", shellQuote(u.Path), u.Path)
+			"will work until each link named above is replaced.", shellQuote(u.Path), configEntry(u.Path))
 		return errors.New(b.String())
 	}
 	fmt.Fprintf(&b, "; `field-docket snapshot --store %s <destination>` also works, "+
 		"but it opens the docket to do so. To keep using this docket as it is, list %s under "+
-		"allow_unsafe_permissions in the config file.", shellQuote(u.Path), u.Path)
+		"allow_unsafe_permissions in the config file.", shellQuote(u.Path), configEntry(u.Path))
 
 	return errors.New(b.String())
 }
@@ -201,11 +203,23 @@ const (
 // -shm is a symbolic link the exemption is not offered as working.
 func exemptNotYetAStore(path string, issues []PermissionIssue) string {
 	if blocksOpen(issues) {
-		return "SQLite will not open a store whose -wal or -shm is a symbolic link, so listing " + path +
+		return "SQLite will not open a store whose -wal or -shm is a symbolic link, so listing " + configEntry(path) +
 			" under allow_unsafe_permissions will not serve it until each link named above is replaced."
 	}
-	return "To serve a store at this path with these permissions, list " + path + " under " +
+	return "To serve a store at this path with these permissions, list " + configEntry(path) + " under " +
 		"allow_unsafe_permissions in the config file."
+}
+
+// configEntry writes path as it is to be pasted into the config's list, so
+// that it reads back as path: bare where it can be, quoted where YAML would
+// take part of it for syntax, such as a ": " or a " #". It is rendered by the
+// library the config is read with, so the two agree on what needs quoting.
+func configEntry(path string) string {
+	out, err := yaml.Marshal(path)
+	if err != nil {
+		return path
+	}
+	return strings.TrimSuffix(string(out), "\n")
 }
 
 // PathBridge is the sentence a refusal adds after naming permission issues,

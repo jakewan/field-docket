@@ -255,3 +255,57 @@ func TestServeRefusesADocketMakingTheDirectoryReveals(t *testing.T) {
 		t.Errorf("refusal = %v, want ErrPathMoved naming %s", refusal, docket)
 	}
 }
+
+// TestResolveStoreExemptsAStoreWhosePathYAMLWouldMisread covers the same round
+// trip for a store path the config's YAML would read as something else if it
+// were pasted bare: a ": " makes a mapping and a " #" starts a comment. The
+// path the refusal names is the one to paste, so it has to come out in a form
+// the config reads back as that path. The names with quotes, brackets and a
+// backslash are literal where they sit in an absolute path, and are here so
+// that quoting the path does not break them.
+func TestResolveStoreExemptsAStoreWhosePathYAMLWouldMisread(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file mode bits are synthesised on Windows")
+	}
+	for _, name := range []string{"a: b", "notes #draft", "&anchor", "[set]", "'quoted'", `back\slash "dq"`} {
+		t.Run(name, func(t *testing.T) {
+			isolate(t)
+			dir := filepath.Join(resolvedTempDir(t), name)
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatalf("mkdir: %v", err)
+			}
+			path := filepath.Join(dir, "field-docket.db")
+			seedStore(t, path)
+			if err := os.Chmod(path, 0o644); err != nil {
+				t.Fatalf("chmod: %v", err)
+			}
+
+			refused, err := resolveStore(context.Background(), storeFlags{store: path})
+			if err != nil {
+				t.Fatalf("resolve store: %v", err)
+			}
+			if refused.unusable == nil {
+				t.Fatal("served a store readable by others")
+			}
+			msg := refused.unusable.Error()
+			_, after, found := strings.Cut(msg, "list ")
+			listed, _, ok := strings.Cut(after, " under allow_unsafe_permissions")
+			if !found || !ok {
+				t.Fatalf("refusal names no path to list for the exemption:\n%s", msg)
+			}
+
+			configPath := filepath.Join(t.TempDir(), "config.yml")
+			body := "allow_unsafe_permissions:\n  - " + listed + "\n"
+			if werr := os.WriteFile(configPath, []byte(body), 0o600); werr != nil {
+				t.Fatalf("write config: %v", werr)
+			}
+			exempted, err := resolveStore(context.Background(), storeFlags{store: path, config: configPath})
+			if err != nil {
+				t.Fatalf("listing %s, as the refusal named it, broke the config: %v", listed, err)
+			}
+			if exempted.unusable != nil {
+				t.Errorf("listing %s, as the refusal named it, did not exempt the store: %v", listed, exempted.unusable)
+			}
+		})
+	}
+}
