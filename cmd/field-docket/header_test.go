@@ -312,18 +312,25 @@ func TestResolveStoreNeverExemptsAFileThatIsNotAStore(t *testing.T) {
 }
 
 // TestRefusalOrder covers which refusal stands when several apply: the
-// operator's ruling out of the store comes first, then what the file is, and
-// only then its permissions, whose advice presumes a docket.
+// operator's ruling out of the store comes first, then a -wal that opening
+// would delete, since that refusal says what to copy before anything else is
+// done, then what the file is, and only then its permissions, whose advice
+// presumes a docket.
 func TestRefusalOrder(t *testing.T) {
 	unnamed := errors.New("unnamed")
 	notAStore := fmt.Errorf("%w: it is not an SQLite database", store.ErrNotAStore)
 	unusable := errors.New("unusable")
+	stranded := fmt.Errorf("%w: the database is empty", store.ErrStrandedWAL)
 
-	all := storeTarget{path: "/x.db", source: sourceFlag, unnamed: unnamed, notAStore: notAStore, unusable: unusable}
+	all := storeTarget{path: "/x.db", source: sourceFlag, unnamed: unnamed, stranded: stranded, notAStore: notAStore, unusable: unusable}
 	if got := all.refusal(); !errors.Is(got, unnamed) {
 		t.Errorf("with every reason present, refusal = %v, want the --require-store refusal", got)
 	}
 	all.unnamed = nil
+	if got := all.refusal(); !errors.Is(got, store.ErrStrandedWAL) || errors.Is(got, store.ErrNotAStore) {
+		t.Errorf("without --require-store, refusal = %v, want the stranded -wal refusal", got)
+	}
+	all.stranded = nil
 	if got := all.refusal(); !errors.Is(got, store.ErrNotAStore) || errors.Is(got, unusable) {
 		t.Errorf("without --require-store, refusal = %v, want the not-a-store refusal", got)
 	}
@@ -447,9 +454,12 @@ func TestResolveStoreKeepsAHeaderRefusalWhenPermissionsCannotAllBeRead(t *testin
 	})
 	t.Run("a file that might be served", func(t *testing.T) {
 		isolate(t)
-		path := longestNamePath(t)
+		// Short enough that its -wal and -shm can be inspected, so the
+		// stranded -wal check has nothing to refuse, and long enough that
+		// its -journal cannot, so the permission inspection stops short.
+		path := filepath.Join(t.TempDir(), strings.Repeat("x", 255-len("-wal")))
 		if err := os.WriteFile(path, nil, 0o600); err != nil {
-			t.Skipf("cannot create a file with a %d-byte name here: %v", 255, err)
+			t.Skipf("cannot create a file with a %d-byte name here: %v", len(filepath.Base(path)), err)
 		}
 		if _, err := resolveStore(context.Background(), storeFlags{store: path}); err == nil {
 			t.Error("resolveStore succeeded, want the incomplete permission inspection to stop it")

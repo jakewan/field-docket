@@ -32,6 +32,8 @@ The append-only triggers block every in-band caller, not every process. `DROP TR
 
 The store runs in WAL mode with `synchronous=NORMAL`. That is crash-safe against process death but **can lose the most recent committed transactions on a power loss or kernel panic**. The trade is deliberate — one `fsync` per observation buys little for this workload — but it is worth knowing in a store whose value is its record.
 
+Committed observations can sit in the `-wal` until a checkpoint copies them into the database, and SQLite deletes the `-wal` beside a database with no pages when it opens one, read-only or not. Neither the server nor `snapshot` opens a store in that state: when the database is missing, empty or a single byte, which SQLite counts as no pages, and the `-wal` beside it holds anything, both refuse and name the files to copy. Only sizes and file types are read to decide it. The check runs immediately before the open, so a database replaced by something else in between is not caught, and any other SQLite tool opening the database will still delete the `-wal`.
+
 WAL also coordinates readers and writers through a shared-memory file, which requires every process using the database to be on the same host — SQLite documents that WAL does not work over a network filesystem. Do not place the store on NFS, SMB, or a sync-service folder, including via a symlink.
 
 ## Credential model

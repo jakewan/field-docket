@@ -71,8 +71,8 @@ type UnsafeStore struct {
 // been checkpointed into the file carries it only in its -wal, so the missing
 // mark is no proof either way and the message gives both readings. An empty
 // file holds no record to have been altered, and files beside a path with no
-// database describe no file at the path; but a -wal beside either can hold a
-// docket's last observations, which opening the path would delete.
+// database describe no file at the path. A -wal beside either that could hold
+// observations is refused before this, by StrandedWAL, so none is at risk here.
 //
 // The snapshot is offered by u.Path because the operator may have chosen the
 // store with --store, and a snapshot run without it would copy whichever store
@@ -102,13 +102,11 @@ func UnsafeStoreError(u UnsafeStore) error {
 	case HeaderEmpty:
 		b.WriteString(" The file is empty; a store made from it would keep this mode, and so would the " +
 			"-wal and -shm files beside it.")
-		b.WriteString(copyBeforeOpening)
 		writeRepair(&b, u.Issues, repairLead)
 		b.WriteString(exemptNotYetAStore)
 		return errors.New(b.String())
 	case HeaderAbsent:
 		b.WriteString(" There is no database at the path itself, only these files beside it.")
-		b.WriteString(copyBeforeOpening)
 		writeRepair(&b, u.Issues, repairLead)
 		b.WriteString(exemptNotYetAStore)
 		return errors.New(b.String())
@@ -155,15 +153,6 @@ func UnsafeStoreError(u UnsafeStore) error {
 
 	return errors.New(b.String())
 }
-
-// copyBeforeOpening is said where no docket header is at the path. SQLite
-// deletes a -wal it finds beside a database with no pages when it opens one
-// (pager.c, pagerOpenWalIfPresent), which this server does for an empty or
-// missing file, so a -wal a docket left there would go with whatever it holds;
-// copying first is the only way back. Should SQLite stop doing that, the advice
-// costs a copy and nothing more.
-const copyBeforeOpening = " Before changing anything, copy the files at and beside this path: opening an " +
-	"empty or missing database deletes a -wal left beside it, with whatever that -wal holds."
 
 // The lead-ins for the chmod remedy. Where the header does not show a docket,
 // the remedy is offered only for the case it is one, since the operator has

@@ -18,7 +18,8 @@ type HeaderKind int
 const (
 	// HeaderAbsent: nothing is at the path.
 	HeaderAbsent HeaderKind = iota
-	// HeaderEmpty: an empty file, which Open makes into a new store.
+	// HeaderEmpty: an empty file, which Open makes into a new store unless a
+	// -wal beside it holds anything (StrandedWAL).
 	HeaderEmpty
 	// HeaderUnmarked: an SQLite database whose header carries no application
 	// ID. That is no evidence either way: it is the header of a store whose ID

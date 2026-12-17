@@ -311,6 +311,18 @@ func OpenExisting(ctx context.Context, path string, opts ...Option) (*Store, err
 }
 
 func open(ctx context.Context, path string, existing bool, opts []Option) (s *Store, err error) {
+	// Fixed once, so every handle reaches the file that was checked: the read
+	// handle connects on first use, and a relative path would then resolve
+	// against whatever directory the caller had moved to by then.
+	path, aerr := absolutePath(path)
+	if aerr != nil {
+		return nil, fmt.Errorf("resolving store path: %w", aerr)
+	}
+	// Before anything else touches the path: creating the file or connecting
+	// to it is what would let SQLite delete a -wal it strands.
+	if serr := StrandedWAL(path); serr != nil {
+		return nil, serr
+	}
 	if existing {
 		if _, serr := os.Stat(path); serr != nil {
 			if errors.Is(serr, os.ErrNotExist) {
@@ -392,6 +404,13 @@ func open(ctx context.Context, path string, existing bool, opts []Option) (s *St
 func createStoreFile(path string) (created bool, err error) {
 	if merr := os.MkdirAll(filepath.Dir(path), 0o700); merr != nil {
 		return false, fmt.Errorf("creating store directory: %w", merr)
+	}
+	// Making a directory can change where the path leads: a component that
+	// was missing now exists, and a link and ".." after it can then reach a
+	// -wal the first check could not see. So the check is made again before
+	// the file it would protect is created.
+	if serr := StrandedWAL(path); serr != nil {
+		return false, serr
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	switch {
