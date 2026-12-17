@@ -68,7 +68,7 @@ func TestResolveStoreRefusesALinkedStoreByTheFilesItLeadsTo(t *testing.T) {
 		{"chmod 0600 " + target + "-wal", "repairs the -wal SQLite uses, beside the target"},
 		{"field-docket snapshot --store " + link + " <destination>", "snapshots by the store path as given"},
 		{"list " + link + " under allow_unsafe_permissions", "names the path the exemption is matched by"},
-		{"the store path leads to " + target, "says where the store path leads"},
+		{"The store path leads to " + target + " and", "says where the store path leads"},
 		{"copy " + target + " and any", "names the files to copy, not the link"},
 	} {
 		if !strings.Contains(msg, want.fragment) {

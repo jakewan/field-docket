@@ -390,8 +390,16 @@ func resolveStore(ctx context.Context, flags storeFlags) (storeTarget, error) {
 		return storeTarget{}, err
 	}
 	if !exempt {
+		// The issues were found beside this file, so naming it can only fail
+		// if the path was relinked since; the message then goes without it
+		// rather than refusing on a second account.
+		resolved, rerr := store.ResolvePath(target.path)
+		if rerr != nil {
+			resolved = ""
+		}
 		target.unusable = store.UnsafeStoreError(store.UnsafeStore{
 			Path:       displayPath(target.path),
+			Resolved:   resolved,
 			Header:     target.header,
 			HeaderErr:  target.headerErr,
 			PathAdvice: target.pathAdvice(),

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 )
@@ -45,6 +46,12 @@ type UnsafeStore struct {
 
 	// HeaderErr is why the header could not be read, for HeaderUnknown.
 	HeaderErr error
+
+	// Resolved is the database the store path leads to through any symbolic
+	// links, as ResolvePath names it, or empty where it could not be named.
+	// The issues name files beside it, so where it is not Path the message
+	// says so.
+	Resolved string
 
 	// PathAdvice tells the operator how to check that Path is the store they
 	// meant, in the terms of whatever named it, as a clause beginning with a
@@ -100,18 +107,25 @@ func UnsafeStoreError(u UnsafeStore) error {
 	}
 	b.WriteString(DescribeIssues(u.Issues))
 	b.WriteString(".")
+	// Without this, an operator who named a link reads a list of files they
+	// never typed, and the copy they make by the name they know takes the
+	// link's target but none of the sidecars beside it.
+	elsewhere := u.leadsElsewhere()
+	if elsewhere {
+		fmt.Fprintf(&b, " The store path leads to %s and these are its files.", u.Resolved)
+	}
 
 	switch u.Header {
 	case HeaderEmpty:
 		b.WriteString(" The file is empty; a store made from it would keep this mode, and so would the " +
 			"-wal and -shm files beside it.")
 		writeRepair(&b, u.Issues, repairLead)
-		b.WriteString(exemptNotYetAStore)
+		b.WriteString(exemptNotYetAStore(u.Path))
 		return errors.New(b.String())
 	case HeaderAbsent:
 		b.WriteString(" There is no database at the path itself, only these files beside it.")
 		writeRepair(&b, u.Issues, repairLead)
-		b.WriteString(exemptNotYetAStore)
+		b.WriteString(exemptNotYetAStore(u.Path))
 		return errors.New(b.String())
 	case HeaderUnmarked:
 		fmt.Fprintf(&b, " Its header does not carry field-docket's application ID. A docket can lack it here: "+
@@ -149,10 +163,19 @@ func UnsafeStoreError(u UnsafeStore) error {
 	// one opens the store, which creates its -wal/-shm sidecars beside it, and
 	// on a docket written by an older build would bring the schema forward. An
 	// operator wanting an unaltered image should copy the files first.
-	fmt.Fprintf(&b, "To copy the docket before touching it, copy the database and any "+
+	//
+	// The exemption names the path to list because allowlisted matches entries
+	// against the store path as given, never through its links, while the
+	// issues above name resolved files; an entry copied from those would never
+	// match a store reached through a link.
+	database := "the database"
+	if elsewhere {
+		database = u.Resolved
+	}
+	fmt.Fprintf(&b, "To copy the docket before touching it, copy %s and any "+
 		"-wal/-shm files beside it; `field-docket snapshot --store %s <destination>` also works, "+
-		"but it opens the docket to do so. To keep using this docket as it is, list its path under "+
-		"allow_unsafe_permissions in the config file.", shellQuote(u.Path))
+		"but it opens the docket to do so. To keep using this docket as it is, list %s under "+
+		"allow_unsafe_permissions in the config file.", database, shellQuote(u.Path), u.Path)
 
 	return errors.New(b.String())
 }
@@ -167,8 +190,18 @@ const (
 
 // exemptNotYetAStore offers the exemption where no docket is at the path yet,
 // so there is no record whose integrity the exemption would be vouching for.
-const exemptNotYetAStore = "To serve a store at this path with these permissions, list its path under " +
-	"allow_unsafe_permissions in the config file."
+func exemptNotYetAStore(path string) string {
+	return "To serve a store at this path with these permissions, list " + path + " under " +
+		"allow_unsafe_permissions in the config file."
+}
+
+// leadsElsewhere reports whether the store path names its files through a
+// link, so the files the issues name are not beside the path as written.
+// Compared after cleaning, since "a/./b" names the same file with no link
+// involved.
+func (u UnsafeStore) leadsElsewhere() bool {
+	return u.Resolved != "" && filepath.Clean(u.Path) != u.Resolved
+}
 
 // DescribeIssues renders issues for an operator-facing message, one clause
 // each, so every message naming them names them the same way.
