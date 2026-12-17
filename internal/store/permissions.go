@@ -8,7 +8,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/goccy/go-yaml"
 )
@@ -215,8 +217,18 @@ func exemptNotYetAStore(path string, issues []PermissionIssue) string {
 // configEntry writes path as it is to be pasted into the config's list, so
 // that it reads back as path: bare where it can be, quoted where YAML would
 // take part of it for syntax, such as a ": " or a " #". It is rendered by the
-// library the config is read with, so the two agree on what needs quoting.
+// library the config is read with, so the two agree on what needs quoting —
+// except a control character, which goccy/go-yaml's IsNeedQuoted does not
+// test for: a tab is left bare, where after a ":" the config reads a mapping,
+// and a line break turns the value into a block scalar that cannot be pasted
+// as one list entry. Those are
+// written double-quoted with Go's escapes, which YAML's double-quoted style
+// shares for every control character. A path that is not valid UTF-8 has no
+// YAML form at all, and cannot be listed whatever is printed here.
 func configEntry(path string) string {
+	if strings.ContainsFunc(path, unicode.IsControl) {
+		return strconv.Quote(path)
+	}
 	out, err := yaml.Marshal(path)
 	if err != nil {
 		return path

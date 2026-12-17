@@ -258,7 +258,8 @@ func TestServeRefusesADocketMakingTheDirectoryReveals(t *testing.T) {
 
 // TestResolveStoreExemptsAStoreWhosePathYAMLWouldMisread covers the same round
 // trip for a store path the config's YAML would read as something else if it
-// were pasted bare: a ": " makes a mapping and a " #" starts a comment. The
+// were pasted bare: a ": " or a ":" and a tab makes a mapping, a " #" starts
+// a comment, and a line break folds into a space. The
 // path the refusal names is the one to paste, so it has to come out in a form
 // the config reads back as that path. The names with quotes, brackets and a
 // backslash are literal where they sit in an absolute path, and are here so
@@ -267,7 +268,7 @@ func TestResolveStoreExemptsAStoreWhosePathYAMLWouldMisread(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("file mode bits are synthesised on Windows")
 	}
-	for _, name := range []string{"a: b", "notes #draft", "&anchor", "[set]", "'quoted'", `back\slash "dq"`} {
+	for _, name := range []string{"a: b", "notes #draft", "tab:\tafter", "line\nbreak", "&anchor", "[set]", "'quoted'", `back\slash "dq"`} {
 		t.Run(name, func(t *testing.T) {
 			isolate(t)
 			dir := filepath.Join(resolvedTempDir(t), name)
