@@ -1,0 +1,366 @@
+package store
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+// strandedWALBytes returns the bytes of a -wal holding a committed
+// observation that has not been checkpointed into its database: what a store
+// path is left with when something outside field-docket truncates or removes
+// the database file while its -wal stays.
+func strandedWALBytes(t *testing.T) []byte {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "source.db")
+	st, err := Open(context.Background(), path)
+	if err != nil {
+		t.Fatalf("open source store: %v", err)
+	}
+	if _, aerr := st.Append(context.Background(), sample("stranded")); aerr != nil {
+		t.Fatalf("append: %v", aerr)
+	}
+	wal, err := os.ReadFile(path + "-wal")
+	if err != nil {
+		t.Fatalf("read source -wal: %v", err)
+	}
+	if cerr := st.Close(); cerr != nil {
+		t.Fatalf("close source store: %v", cerr)
+	}
+	if len(wal) == 0 {
+		t.Fatal("the source store's -wal is empty; the fixture holds nothing to lose")
+	}
+	return wal
+}
+
+// assertUnchanged fails the test unless the file at path still holds want.
+func assertUnchanged(t *testing.T, path string, want []byte) {
+	t.Helper()
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("%s is gone: %v", path, err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Errorf("%s was changed (%d bytes, was %d)", path, len(got), len(want))
+	}
+}
+
+// TestStrandedWALRefusesWhatSQLiteWouldDelete pins the check to SQLite's own
+// rule: opening a database with no pages deletes a -wal that stat shows to be
+// non-empty or not a regular file (pager.c pagerOpenWalIfPresent, os_unix.c
+// unixAccess). Each refusal must leave the -wal as it found it, and each pass
+// is a state SQLite opens without deleting anything.
+func TestStrandedWALRefusesWhatSQLiteWouldDelete(t *testing.T) {
+	stranded := strandedWALBytes(t)
+
+	tests := []struct {
+		name string
+		// setup arranges the files in dir and returns the store path and the
+		// -wal a refusal must name and leave alone.
+		setup  func(t *testing.T, dir string) (path, wal string)
+		refuse bool
+		want   []string
+	}{
+		{
+			name: "no database and no -wal",
+			setup: func(t *testing.T, dir string) (string, string) {
+				return filepath.Join(dir, "field-docket.db"), ""
+			},
+		},
+		{
+			name: "an empty database and an empty -wal",
+			setup: func(t *testing.T, dir string) (string, string) {
+				path := filepath.Join(dir, "field-docket.db")
+				writeFileAt(t, path, nil)
+				writeFileAt(t, path+"-wal", nil)
+				return path, ""
+			},
+		},
+		{
+			name: "a one-byte database, which SQLite counts as one page",
+			setup: func(t *testing.T, dir string) (string, string) {
+				path := filepath.Join(dir, "field-docket.db")
+				writeFileAt(t, path, []byte{0})
+				writeFileAt(t, path+"-wal", stranded)
+				return path, ""
+			},
+		},
+		{
+			name: "a closed store beside a -wal",
+			setup: func(t *testing.T, dir string) (string, string) {
+				path := filepath.Join(dir, "field-docket.db")
+				seedClosedStore(t, path)
+				writeFileAt(t, path+"-wal", stranded)
+				return path, ""
+			},
+		},
+		{
+			name: "a missing database beside a -wal",
+			setup: func(t *testing.T, dir string) (string, string) {
+				path := filepath.Join(dir, "field-docket.db")
+				writeFileAt(t, path+"-wal", stranded)
+				return path, path + "-wal"
+			},
+			refuse: true,
+			want:   []string{"is missing", "deletes that -wal", "moving it aside"},
+		},
+		{
+			name: "an empty database beside a -wal",
+			setup: func(t *testing.T, dir string) (string, string) {
+				path := filepath.Join(dir, "field-docket.db")
+				writeFileAt(t, path, nil)
+				writeFileAt(t, path+"-wal", stranded)
+				return path, path + "-wal"
+			},
+			refuse: true,
+			want:   []string{"is empty", "deletes that -wal", "copy", "moving them aside"},
+		},
+		{
+			name: "an empty database beside a directory where the -wal goes",
+			setup: func(t *testing.T, dir string) (string, string) {
+				path := filepath.Join(dir, "field-docket.db")
+				writeFileAt(t, path, nil)
+				if err := os.Mkdir(path+"-wal", 0o700); err != nil {
+					t.Fatalf("mkdir: %v", err)
+				}
+				return path, ""
+			},
+			refuse: true,
+			want:   []string{"is empty", "a directory"},
+		},
+	}
+
+	if runtime.GOOS != "windows" {
+		tests = append(tests, []struct {
+			name   string
+			setup  func(t *testing.T, dir string) (path, wal string)
+			refuse bool
+			want   []string
+		}{
+			{
+				name: "an empty database beside a link to a -wal",
+				setup: func(t *testing.T, dir string) (string, string) {
+					path := filepath.Join(dir, "field-docket.db")
+					writeFileAt(t, path, nil)
+					elsewhere := filepath.Join(dir, "kept.wal")
+					writeFileAt(t, elsewhere, stranded)
+					symlink(t, elsewhere, path+"-wal")
+					return path, elsewhere
+				},
+				refuse: true,
+				want:   []string{"is empty"},
+			},
+			{
+				name: "an empty database beside a dangling link where the -wal goes",
+				setup: func(t *testing.T, dir string) (string, string) {
+					path := filepath.Join(dir, "field-docket.db")
+					writeFileAt(t, path, nil)
+					symlink(t, filepath.Join(dir, "nowhere"), path+"-wal")
+					return path, ""
+				},
+			},
+			{
+				name: "a link to an empty database whose -wal sits beside the target",
+				setup: func(t *testing.T, dir string) (string, string) {
+					target := filepath.Join(dir, "real", "field-docket.db")
+					if err := os.Mkdir(filepath.Dir(target), 0o700); err != nil {
+						t.Fatalf("mkdir: %v", err)
+					}
+					writeFileAt(t, target, nil)
+					writeFileAt(t, target+"-wal", stranded)
+					link := filepath.Join(dir, "field-docket.db")
+					symlink(t, target, link)
+					return link, target + "-wal"
+				},
+				refuse: true,
+				want:   []string{filepath.Join("real", "field-docket.db-wal"), "is empty"},
+			},
+			{
+				name: "a link to an empty database with a -wal only beside the link",
+				setup: func(t *testing.T, dir string) (string, string) {
+					target := filepath.Join(dir, "real", "field-docket.db")
+					if err := os.Mkdir(filepath.Dir(target), 0o700); err != nil {
+						t.Fatalf("mkdir: %v", err)
+					}
+					writeFileAt(t, target, nil)
+					link := filepath.Join(dir, "field-docket.db")
+					symlink(t, target, link)
+					writeFileAt(t, link+"-wal", stranded)
+					return link, ""
+				},
+			},
+		}...)
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path, wal := tt.setup(t, t.TempDir())
+			var before []byte
+			if wal != "" {
+				b, err := os.ReadFile(wal)
+				if err != nil {
+					t.Fatalf("read -wal: %v", err)
+				}
+				before = b
+			}
+
+			err := StrandedWAL(path)
+			if !tt.refuse {
+				if err != nil {
+					t.Fatalf("StrandedWAL = %v, want nil", err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrStrandedWAL) {
+				t.Fatalf("StrandedWAL = %v, want ErrStrandedWAL", err)
+			}
+			for _, w := range tt.want {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("refusal does not mention %q: %v", w, err)
+				}
+			}
+			if wal != "" {
+				assertUnchanged(t, wal, before)
+			}
+		})
+	}
+}
+
+// TestStrandedWALRefusesWhenItCannotLook covers an inspection that fails. A
+// check that passed what it could not see would let the open go ahead and
+// delete the very -wal it exists to keep, so it refuses instead.
+func TestStrandedWALRefusesWhenItCannotLook(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs POSIX directory permissions that bind the test's user")
+	}
+	dir := filepath.Join(t.TempDir(), "sealed")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	path := filepath.Join(dir, "field-docket.db")
+	writeFileAt(t, path, nil)
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Errorf("restore mode: %v", err)
+		}
+	})
+
+	err := StrandedWAL(path)
+	if !errors.Is(err, ErrStrandedWAL) || !strings.Contains(err.Error(), "could not check") {
+		t.Fatalf("StrandedWAL = %v, want a refusal saying it could not check", err)
+	}
+}
+
+// TestStrandedWALReadsTheWALBeforeTheDatabase covers a session starting while
+// another is creating the store. The creator writes the database's first page
+// before any -wal exists, and a database never shrinks, so reading the -wal
+// first can never pair a non-empty -wal with an empty database that were not
+// so together. Read the other way round, a database read as empty just before
+// the creator's first page, and a -wal read just after its first frame, would
+// refuse a store that is fine.
+func TestStrandedWALReadsTheWALBeforeTheDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "field-docket.db")
+	writeFileAt(t, path, nil)
+	stranded := strandedWALBytes(t)
+
+	// The creator's first page lands, then its -wal, at whatever point the
+	// check first looks at either.
+	grown := false
+	grow := func() {
+		if grown {
+			return
+		}
+		grown = true
+		writeFileAt(t, path, make([]byte, 4096))
+		writeFileAt(t, path+"-wal", stranded)
+	}
+	stat := func(name string) (os.FileInfo, error) {
+		info, err := os.Stat(name)
+		grow()
+		return info, err
+	}
+
+	if err := strandedWAL(path, stat); err != nil {
+		t.Fatalf("strandedWAL = %v, want nil for a store caught mid-creation", err)
+	}
+}
+
+// TestOpeningAStrandedWALLeavesIt covers the opens themselves: each refuses
+// before SQLite sees the path, so the -wal is kept, no -shm is made and, on the
+// creating path, no database file is created for SQLite to find empty.
+func TestOpeningAStrandedWALLeavesIt(t *testing.T) {
+	stranded := strandedWALBytes(t)
+	opens := []struct {
+		name string
+		open func(context.Context, string, ...Option) (*Store, error)
+	}{
+		{"Open", Open},
+		{"OpenExisting", OpenExisting},
+	}
+	databases := []struct {
+		name    string
+		present bool
+	}{
+		{"an empty database", true},
+		{"a missing database", false},
+	}
+
+	for _, o := range opens {
+		for _, d := range databases {
+			t.Run(o.name+" on "+d.name, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "field-docket.db")
+				if d.present {
+					writeFileAt(t, path, nil)
+				}
+				writeFileAt(t, path+"-wal", stranded)
+
+				st, err := o.open(context.Background(), path)
+				if st != nil {
+					if cerr := st.Close(); cerr != nil {
+						t.Errorf("close: %v", cerr)
+					}
+				}
+				if !errors.Is(err, ErrStrandedWAL) {
+					t.Fatalf("%s = %v, want ErrStrandedWAL", o.name, err)
+				}
+				assertUnchanged(t, path+"-wal", stranded)
+				if _, serr := os.Stat(path + "-shm"); !errors.Is(serr, os.ErrNotExist) {
+					t.Errorf("a -shm was created (stat: %v)", serr)
+				}
+				if !d.present {
+					if _, serr := os.Stat(path); !errors.Is(serr, os.ErrNotExist) {
+						t.Errorf("a database file was created (stat: %v)", serr)
+					}
+				}
+			})
+		}
+	}
+}
+
+// seedClosedStore makes a store at path and closes it.
+func seedClosedStore(t *testing.T, path string) {
+	t.Helper()
+	st, err := Open(context.Background(), path)
+	if err != nil {
+		t.Fatalf("seed store: %v", err)
+	}
+	if cerr := st.Close(); cerr != nil {
+		t.Fatalf("close seeded store: %v", cerr)
+	}
+}
+
+// symlink links newname to oldname, failing the test where it cannot.
+func symlink(t *testing.T, oldname, newname string) {
+	t.Helper()
+	if err := os.Symlink(oldname, newname); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+}

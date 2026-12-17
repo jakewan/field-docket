@@ -311,6 +311,11 @@ func OpenExisting(ctx context.Context, path string, opts ...Option) (*Store, err
 }
 
 func open(ctx context.Context, path string, existing bool, opts []Option) (s *Store, err error) {
+	// Before anything else touches the path: creating the file or connecting
+	// to it is what would let SQLite delete a -wal it strands.
+	if serr := StrandedWAL(path); serr != nil {
+		return nil, serr
+	}
 	if existing {
 		if _, serr := os.Stat(path); serr != nil {
 			if errors.Is(serr, os.ErrNotExist) {
