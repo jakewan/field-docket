@@ -34,6 +34,8 @@ The store runs in WAL mode with `synchronous=NORMAL`. That is crash-safe against
 
 Committed observations can sit in the `-wal` until a checkpoint copies them into the database, and SQLite deletes the `-wal` beside a database with no pages when it opens one, read-only or not. Neither the server nor `snapshot` opens a store in that state: when the database is missing, empty or a single byte, which SQLite counts as no pages, and the `-wal` beside it holds anything, both refuse and name the files to copy. Only sizes and file types are read to decide it. The check runs immediately before the open, so a database replaced by something else in between is not caught, and any other SQLite tool opening the database will still delete the `-wal`.
 
+Restoring a snapshot replaces the database, and SQLite pairs a database with the `-wal` beside it by name alone, so a `-wal` left from the replaced store is read into the restored one, which can undo the restore or corrupt it; nothing in field-docket detects that pairing. When restoring, move the replaced database's `-wal`, `-shm` and `-journal` aside with it, keeping their names, and never leave them beside the restored file. The README's "Restoring a snapshot" section gives the procedure.
+
 WAL also coordinates readers and writers through a shared-memory file, which requires every process using the database to be on the same host — SQLite documents that WAL does not work over a network filesystem. Do not place the store on NFS, SMB, or a sync-service folder, including via a symlink.
 
 ## Credential model
