@@ -298,6 +298,11 @@ func TestUnsafeStoreErrorSaysWhereALinkedStorePathLeads(t *testing.T) {
 	}{
 		{name: "a link to another file", path: "/state/field-docket.db", resolved: real, want: true},
 		{name: "the same file spelled uncleanly", path: "/state/real/./field-docket.db", resolved: real, want: false},
+		// "..", unlike ".", is taken from wherever a link before it leads, so
+		// a spelling that cleans to the resolved file can still reach other
+		// sidecars: the kernel resolves "alias/../field-docket.db-wal" from
+		// alias's target, not from /state/real.
+		{name: "a parent of a link, cleaning to the file", path: "/state/real/alias/../field-docket.db", resolved: real, want: true},
 		{name: "the file itself", path: real, resolved: real, want: false},
 		{name: "a path that could not be resolved", path: "/state/field-docket.db", resolved: "", want: false},
 	}

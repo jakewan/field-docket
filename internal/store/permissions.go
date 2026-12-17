@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 )
 
@@ -207,9 +208,17 @@ func PathBridge(path, resolved string) string {
 // leadsElsewhere reports whether the store path names its files through a
 // link, so the files the issues name are not beside the path as written.
 // Compared after cleaning, since "a/./b" names the same file with no link
-// involved.
+// involved — but only where the path has no "..", which the kernel takes from
+// wherever a link before it leads: "alias/../x.db" can clean to the resolved
+// file while its sidecars, spelled that way, are beside another one.
 func leadsElsewhere(path, resolved string) bool {
-	return resolved != "" && filepath.Clean(path) != resolved
+	if resolved == "" {
+		return false
+	}
+	if !slices.Contains(strings.Split(filepath.ToSlash(path), "/"), "..") {
+		path = filepath.Clean(path)
+	}
+	return path != resolved
 }
 
 // DescribeIssues renders issues for an operator-facing message, one clause
