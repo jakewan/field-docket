@@ -13,6 +13,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/jakewan/field-docket/internal/config"
@@ -449,12 +450,12 @@ func allowlisted(path string, entries []string) (bool, error) {
 	if len(entries) == 0 {
 		return false, nil
 	}
-	want, err := filepath.Abs(path)
+	want, err := exemptionKey(path)
 	if err != nil {
 		return false, fmt.Errorf("resolving store path %s: %w", path, err)
 	}
 	for _, entry := range entries {
-		got, aerr := filepath.Abs(entry)
+		got, aerr := exemptionKey(entry)
 		if aerr != nil {
 			return false, fmt.Errorf("resolving allow_unsafe_permissions entry %s: %w", entry, aerr)
 		}
@@ -463,6 +464,37 @@ func allowlisted(path string, entries []string) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// exemptionKey is the spelling allowlisted compares: absolute, and cleaned
+// wherever cleaning names the same file the kernel reaches. Cleaning removes
+// "alias/.." lexically, but the kernel takes the ".." from wherever a link
+// "alias" leads, so there the cleaned spelling can name another docket, whose
+// entry would then exempt this one. A path holding a ".." is cleaned only
+// where its directory resolves to the same place spelled either way; where it
+// does not, or cannot be resolved, it is compared as written, made absolute
+// as displayPath prints it, so the entry a refusal names still matches.
+func exemptionKey(p string) (string, error) {
+	if !slices.Contains(strings.Split(filepath.ToSlash(p), "/"), "..") {
+		return filepath.Abs(p)
+	}
+	raw := p
+	if !filepath.IsAbs(raw) {
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		raw = wd + string(filepath.Separator) + p
+	}
+	// Split at the last separator rather than with filepath.Dir, which would
+	// clean the ".." away before it could be compared.
+	dir := raw[:strings.LastIndexFunc(raw, func(r rune) bool { return r < 0x80 && os.IsPathSeparator(uint8(r)) })+1]
+	asWritten, werr := filepath.EvalSymlinks(dir)
+	cleaned, cerr := filepath.EvalSymlinks(filepath.Clean(dir))
+	if werr == nil && cerr == nil && asWritten == cleaned {
+		return filepath.Clean(raw), nil
+	}
+	return raw, nil
 }
 
 // runSnapshot writes a consistent copy of the store to the given destination.

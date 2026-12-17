@@ -341,3 +341,55 @@ func TestSnapshotFailsThroughALinkedSidecar(t *testing.T) {
 		})
 	}
 }
+
+// TestResolveStoreExemptsOnlyTheDocketAParentTraversalReaches covers an
+// exemption for a store path holding a ".." after a link. The kernel takes
+// that ".." from wherever the link leads, so "state/alias/../docket.db" names
+// a docket under the link's target, not "state/docket.db"; an entry for the
+// latter is another docket's, and must leave this one refused, while the
+// spelling the refusal names exempts it.
+func TestResolveStoreExemptsOnlyTheDocketAParentTraversalReaches(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs symbolic links")
+	}
+	dir := resolvedTempDir(t)
+	for _, d := range []string{filepath.Join(dir, "state"), filepath.Join(dir, "archive", "current")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(dir, "archive", "current"), filepath.Join(dir, "state", "alias")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	reached := filepath.Join(dir, "archive", "docket.db")
+	isolate(t)
+	seedStore(t, reached)
+	if err := os.Chmod(reached, 0o644); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	// Joined by hand, since filepath.Join would clean the ".." away.
+	path := dir + "/state/alias/../docket.db"
+
+	for _, tc := range []struct {
+		entry  string
+		served bool
+	}{
+		{entry: filepath.Join(dir, "state", "docket.db"), served: false},
+		{entry: path, served: true},
+	} {
+		t.Run(tc.entry, func(t *testing.T) {
+			configPath := filepath.Join(t.TempDir(), "config.yml")
+			body := "allow_unsafe_permissions:\n  - " + tc.entry + "\n"
+			if err := os.WriteFile(configPath, []byte(body), 0o600); err != nil {
+				t.Fatalf("write config: %v", err)
+			}
+			target, err := resolveStore(context.Background(), storeFlags{store: path, config: configPath})
+			if err != nil {
+				t.Fatalf("resolve store: %v", err)
+			}
+			if served := target.unusable == nil; served != tc.served {
+				t.Errorf("listing %s: served = %v, want %v (refusal: %v)", tc.entry, served, tc.served, target.unusable)
+			}
+		})
+	}
+}
