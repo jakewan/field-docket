@@ -497,6 +497,7 @@ func TestStrandedWALRefusesASizeWhosePageCountWraps(t *testing.T) {
 		{"a size that wraps at no page size", 2<<40 + 4096, false},
 		{"the smallest size that wraps", (1<<32-1)*smallestPage + 1, true},
 		{"a size that wraps at 4096-byte pages", (1 << 32) * 4096, true},
+		{"a size that wraps only at the largest page", (1<<32-1)*65536 + 1, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
