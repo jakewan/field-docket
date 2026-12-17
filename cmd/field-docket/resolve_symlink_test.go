@@ -315,8 +315,7 @@ func TestResolveStoreExemptsAStoreWhosePathYAMLWouldMisread(t *testing.T) {
 // TestSnapshotFailsThroughALinkedSidecar pins what the refusal's advice rests
 // on: SQLite opens its sidecars without following links, and so fails to open
 // a docket whose -wal or -shm is a symbolic link, or whose -journal is one
-// leading to anything at all, since it then takes that journal as one to roll
-// back. If this changes, the refusal is withholding a snapshot and an
+// leading to a non-empty file, which it takes as a journal to roll back. If this changes, the refusal is withholding a snapshot and an
 // exemption that would work.
 func TestSnapshotFailsThroughALinkedSidecar(t *testing.T) {
 	if runtime.GOOS == "windows" {

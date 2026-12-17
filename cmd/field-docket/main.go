@@ -442,10 +442,11 @@ func unnamedStoreError(t storeTarget) error {
 // spelling against an absolute one, silently. That is the worst way for the one
 // mechanism that exists for when this guard is wrong to break.
 //
-// Resolved to absolute (which also cleans) but not through symbolic links: a
-// store reached by a link would still need its own entry. Following links would
-// mean failing on a path that does not resolve, which is a new way for the
-// escape hatch to stop working in exchange for a case nothing has asked for.
+// Compared through exemptionKey, which makes each spelling absolute without
+// following the link the store path names: a store reached by a link still
+// needs its own entry. Following that link would mean failing on a path that
+// does not resolve, which is a new way for the escape hatch to stop working in
+// exchange for a case nothing has asked for.
 func allowlisted(path string, entries []string) (bool, error) {
 	if len(entries) == 0 {
 		return false, nil
