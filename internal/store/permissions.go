@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/goccy/go-yaml"
@@ -251,14 +250,18 @@ func exemptNotYetAStore(path string, issues []PermissionIssue) string {
 // that it reads back as path: bare where it can be, quoted where YAML would
 // take part of it for syntax, such as a ": " or a " #". It is rendered by the
 // library the config is read with, so the two agree on what needs quoting —
-// except a control character, which goccy/go-yaml's IsNeedQuoted does not
-// test for: a tab is left bare, where after a ":" the config reads a mapping,
-// and a line break turns the value into a block scalar that cannot be pasted
-// as one list entry. Those are written double-quoted with Go's escapes, which
-// YAML's double-quoted style shares for every control character. path must be
-// valid UTF-8 (listable).
+// except a character that does not show, which goccy/go-yaml's IsNeedQuoted
+// does not test for. A control character breaks the entry: a tab is left
+// bare, where after a ":" the config reads a mapping, and a line break turns
+// the value into a block scalar that cannot be pasted as one list entry. One
+// that is not a control character, such as a zero-width space or a
+// bidirectional override, reads back intact but cannot be seen, so the entry
+// looks like a path without it, and an override can reorder the line. A path
+// holding any of them is written double-quoted with Go's escapes, \x, \u and
+// \U among them, which YAML's double-quoted style shares. path must be valid
+// UTF-8 (listable).
 func configEntry(path string) string {
-	if strings.ContainsFunc(path, unicode.IsControl) {
+	if strings.ContainsFunc(path, func(r rune) bool { return !strconv.IsPrint(r) }) {
 		return strconv.Quote(path)
 	}
 	out, err := yaml.Marshal(path)

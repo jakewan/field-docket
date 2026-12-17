@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -393,5 +394,31 @@ func TestUnsafeStoreErrorPrintsNoCommandItCannotCarry(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestUnsafeStoreErrorShowsEveryCharacterOfTheEntry covers an exemption entry
+// for a store path holding a character that does not show on screen: a
+// zero-width space, a byte-order mark, a bidirectional override, a
+// non-breaking space. Printed as is, the entry looks like a path without it,
+// which the operator may then type instead; a bidirectional override can also
+// reorder how the line reads. Each is printed as an escape the config reads
+// back as the same character.
+func TestUnsafeStoreErrorShowsEveryCharacterOfTheEntry(t *testing.T) {
+	for _, name := range []string{"zero\u200bwidth", "bom\ufeff", "rtl\u202eoverride", "nb\u00a0sp", "soft\u00adhyphen", "line\u2028sep", "non\ufffechar"} {
+		t.Run(name, func(t *testing.T) {
+			path := "/srv/" + name + "/field-docket.db"
+			msg := UnsafeStoreError(UnsafeStore{Path: path, Header: HeaderMarked, Issues: []PermissionIssue{
+				{Path: path, Mode: 0o644},
+			}}).Error()
+			_, after, found := strings.Cut(msg, "list ")
+			entry, _, ok := strings.Cut(after, " under allow_unsafe_permissions")
+			if !found || !ok {
+				t.Fatalf("no exemption entry in the refusal:\n%s", msg)
+			}
+			if i := strings.IndexFunc(entry, func(r rune) bool { return !strconv.IsPrint(r) }); i >= 0 {
+				t.Errorf("the entry %q holds a character that does not show, at byte %d", entry, i)
+			}
+		})
 	}
 }
