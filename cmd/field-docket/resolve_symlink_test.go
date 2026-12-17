@@ -408,8 +408,11 @@ func TestSnapshotWarningSaysWhereALinkedStorePathLeads(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("needs symbolic links")
 	}
-	for _, linked := range []bool{true, false} {
-		t.Run(fmt.Sprintf("linked=%v", linked), func(t *testing.T) {
+	for _, tc := range []struct{ linked, relative bool }{
+		{linked: true}, {linked: false}, {linked: true, relative: true}, {linked: false, relative: true},
+	} {
+		linked := tc.linked
+		t.Run(fmt.Sprintf("linked=%v,relative=%v", tc.linked, tc.relative), func(t *testing.T) {
 			dir := resolvedTempDir(t)
 			isolate(t)
 			target := filepath.Join(dir, "real", "field-docket.db")
@@ -426,6 +429,17 @@ func TestSnapshotWarningSaysWhereALinkedStorePathLeads(t *testing.T) {
 				if err := os.Symlink(target, source); err != nil {
 					t.Fatalf("symlink: %v", err)
 				}
+			}
+			// A relative store path is made absolute against the working
+			// directory before it is compared with where it leads, so it
+			// names a link only where it is one.
+			if tc.relative {
+				t.Chdir(dir)
+				rel, rerr := filepath.Rel(dir, source)
+				if rerr != nil {
+					t.Fatalf("rel: %v", rerr)
+				}
+				source = rel
 			}
 			logged := captureLog(t)
 			if err := runSnapshot(context.Background(), []string{"--store", source, filepath.Join(dir, "out.db")}); err != nil {

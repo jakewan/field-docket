@@ -580,7 +580,7 @@ func runSnapshot(ctx context.Context, args []string) error {
 		// Through a link the loose files are beside the file it leads to, so
 		// the warning names that file too, as the served refusal does.
 		subject := target.path
-		if store.LeadsElsewhere(target.path, target.resolved) {
+		if store.LeadsElsewhere(displayPath(target.path), target.resolved) {
 			subject = fmt.Sprintf("%s, which leads to %s,", target.path, target.resolved)
 		}
 		if err != nil {
