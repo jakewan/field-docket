@@ -46,3 +46,52 @@ func TestStrandedWALRefusesANonRegularWAL(t *testing.T) {
 		t.Errorf("refusal says to copy the pipe: %v", err)
 	}
 }
+
+// TestStrandedWALSaysToMoveWhatItCannotCopy covers the files beside a stranded
+// -wal that are no regular file: a named pipe at the -shm, which copying would
+// wait on forever, and a one-byte database beside a named pipe at the -wal,
+// which the header check refuses if it is left where it is. Each must be moved
+// aside, and only regular files copied.
+func TestStrandedWALSaysToMoveWhatItCannotCopy(t *testing.T) {
+	t.Run("a named pipe at the -shm", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "field-docket.db")
+		writeFileAt(t, path, nil)
+		writeFileAt(t, path+"-wal", strandedWALBytes(t))
+		if err := syscall.Mkfifo(path+"-shm", 0o600); err != nil {
+			t.Skipf("mkfifo: %v", err)
+		}
+
+		err := StrandedWAL(path)
+		if !errors.Is(err, ErrStrandedWAL) {
+			t.Fatalf("StrandedWAL = %v, want ErrStrandedWAL", err)
+		}
+		msg := err.Error()
+		copyPart, movePart, ok := strings.Cut(msg, "once the copy is safe")
+		if !ok {
+			t.Fatalf("refusal gives no copy-then-move remedy: %v", err)
+		}
+		if strings.Contains(copyPart, path+"-shm") {
+			t.Errorf("refusal says to copy the pipe at the -shm: %v", err)
+		}
+		if !strings.Contains(movePart, path+"-shm") {
+			t.Errorf("refusal does not say to move the pipe at the -shm aside: %v", err)
+		}
+	})
+
+	t.Run("a one-byte database beside a named pipe at the -wal", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "field-docket.db")
+		writeFileAt(t, path, []byte{0})
+		if err := syscall.Mkfifo(path+"-wal", 0o600); err != nil {
+			t.Skipf("mkfifo: %v", err)
+		}
+
+		err := StrandedWAL(path)
+		if !errors.Is(err, ErrStrandedWAL) {
+			t.Fatalf("StrandedWAL = %v, want ErrStrandedWAL", err)
+		}
+		_, movePart, _ := strings.Cut(err.Error(), "so moving")
+		if !strings.Contains(movePart, path+" ") && !strings.HasSuffix(strings.TrimSpace(movePart), path) {
+			t.Errorf("refusal does not say to move the one-byte database aside: %v", err)
+		}
+	})
+}

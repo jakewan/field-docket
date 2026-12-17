@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // strandedWALBytes returns the bytes of a -wal holding a committed
@@ -456,4 +457,125 @@ func TestStrandedWALNamesAnUncheckablePathAbsolutely(t *testing.T) {
 	if !strings.Contains(msg, filepath.Join(dir, "field-docket.db")) && !strings.Contains(msg, filepath.Join(real, "field-docket.db")) {
 		t.Errorf("refusal does not name the store path in full: %v", err)
 	}
+}
+
+// fakeInfo is a regular file of a given size, for sizes no test can write.
+type fakeInfo struct{ size int64 }
+
+func (f fakeInfo) Name() string       { return "field-docket.db" }
+func (f fakeInfo) Size() int64        { return f.size }
+func (f fakeInfo) Mode() os.FileMode  { return 0o600 }
+func (f fakeInfo) ModTime() time.Time { return time.Time{} }
+func (f fakeInfo) IsDir() bool        { return false }
+func (f fakeInfo) Sys() any           { return nil }
+
+// TestStrandedWALRefusesASizeWhosePageCountWraps covers a database so large
+// that SQLite's page count, held in 32 bits, can wrap to zero, which the pager
+// reads as no pages (pager.c, pagerPagecount). Below the smallest size that
+// can wrap at any page size the database is safe; above it, whether it wraps
+// depends on a page size this check does not read, so it refuses.
+func TestStrandedWALRefusesASizeWhosePageCountWraps(t *testing.T) {
+	const smallestPage = 512
+	tests := []struct {
+		name   string
+		size   int64
+		refuse bool
+	}{
+		{"the largest size that cannot wrap", (1<<32 - 1) * smallestPage, false},
+		{"a size that wraps at 4096-byte pages", (1 << 32) * 4096, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "field-docket.db")
+			writeFileAt(t, path, nil)
+			writeFileAt(t, path+"-wal", strandedWALBytes(t))
+			stat := func(p string) (os.FileInfo, error) {
+				if p == path {
+					return fakeInfo{tt.size}, nil
+				}
+				return os.Stat(p)
+			}
+
+			err := strandedWAL(path, stat)
+			switch {
+			case !tt.refuse && err != nil:
+				t.Fatalf("strandedWAL = %v, want nil", err)
+			case tt.refuse && !errors.Is(err, ErrWALUnchecked):
+				t.Fatalf("strandedWAL = %v, want ErrWALUnchecked", err)
+			}
+		})
+	}
+}
+
+// TestOpenRechecksOnceItHasMadeTheDirectory covers a path whose meaning
+// changes when Open makes its directory: before, a missing component hides a
+// -wal further along; once it exists, the same spelling, through a link and
+// "..", leads to that -wal. Open must not create a database beside it.
+func TestOpenRechecksOnceItHasMadeTheDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs symbolic links")
+	}
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "real", "sub"), 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "real", "new"), 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	symlink(t, filepath.Join(dir, "real", "sub"), filepath.Join(dir, "link"))
+	wal := filepath.Join(dir, "real", "new", "field-docket.db-wal")
+	stranded := strandedWALBytes(t)
+	writeFileAt(t, wal, stranded)
+
+	// Joined by hand, since filepath.Join would clean the ".." away.
+	path := dir + "/new/../link/../new/field-docket.db"
+	st, err := Open(context.Background(), path)
+	if err == nil {
+		if cerr := st.Close(); cerr != nil {
+			t.Errorf("close: %v", cerr)
+		}
+	}
+	if !errors.Is(err, ErrStrandedWAL) {
+		t.Fatalf("Open = %v, want ErrStrandedWAL", err)
+	}
+	assertUnchanged(t, wal, stranded)
+	if _, serr := os.Stat(filepath.Join(dir, "real", "new", "field-docket.db")); !errors.Is(serr, os.ErrNotExist) {
+		t.Errorf("a database was created beside the -wal (stat: %v)", serr)
+	}
+}
+
+// TestOpenKeepsToTheDirectoryItWasOpenedIn covers a relative store path and
+// a caller that changes directory after Open returns. The read handle
+// connects on first use, so a path left relative would reach another
+// directory's files, unchecked.
+func TestOpenKeepsToTheDirectoryItWasOpenedIn(t *testing.T) {
+	ctx := context.Background()
+	first, second := t.TempDir(), t.TempDir()
+	stranded := strandedWALBytes(t)
+	writeFileAt(t, filepath.Join(second, "field-docket.db"), nil)
+	writeFileAt(t, filepath.Join(second, "field-docket.db-wal"), stranded)
+
+	t.Chdir(first)
+	st, err := Open(ctx, "field-docket.db")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() {
+		if cerr := st.Close(); cerr != nil {
+			t.Errorf("close: %v", cerr)
+		}
+	})
+	if _, aerr := st.Append(ctx, sample("kept")); aerr != nil {
+		t.Fatalf("Append: %v", aerr)
+	}
+
+	t.Chdir(second)
+	page, err := st.List(ctx, Filter{})
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if page.Total != 1 {
+		t.Errorf("List found %d observations, want the one recorded where the store was opened", page.Total)
+	}
+	assertUnchanged(t, filepath.Join(second, "field-docket.db-wal"), stranded)
 }
