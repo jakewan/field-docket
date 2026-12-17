@@ -56,16 +56,21 @@ func assertUnchanged(t *testing.T, path string, want []byte) {
 // unixAccess). Each refusal must leave the -wal as it found it, and each pass
 // is a state SQLite opens without deleting anything.
 func TestStrandedWALRefusesWhatSQLiteWouldDelete(t *testing.T) {
-	stranded := strandedWALBytes(t)
-
-	tests := []struct {
+	type strandedCase struct {
 		name string
 		// setup arranges the files in dir and returns the store path and the
 		// -wal a refusal must name and leave alone.
 		setup  func(t *testing.T, dir string) (path, wal string)
 		refuse bool
-		want   []string
-	}{
+		// unchecked marks a refusal for files that could not be inspected,
+		// which must not claim that observations are at risk.
+		unchecked bool
+		want      []string
+		wantNot   []string
+	}
+	stranded := strandedWALBytes(t)
+
+	tests := []strandedCase{
 		{
 			name: "no database and no -wal",
 			setup: func(t *testing.T, dir string) (string, string) {
@@ -82,13 +87,17 @@ func TestStrandedWALRefusesWhatSQLiteWouldDelete(t *testing.T) {
 			},
 		},
 		{
-			name: "a one-byte database, which SQLite counts as one page",
+			// SQLite reports a one-byte file's size as zero (os_unix.c,
+			// unixFileSize), so to the pager it has no pages.
+			name: "a one-byte database beside a -wal",
 			setup: func(t *testing.T, dir string) (string, string) {
 				path := filepath.Join(dir, "field-docket.db")
 				writeFileAt(t, path, []byte{0})
 				writeFileAt(t, path+"-wal", stranded)
-				return path, ""
+				return path, path + "-wal"
 			},
+			refuse: true,
+			want:   []string{"a single byte", "deletes that -wal", "moving them aside"},
 		},
 		{
 			name: "a closed store beside a -wal",
@@ -130,18 +139,14 @@ func TestStrandedWALRefusesWhatSQLiteWouldDelete(t *testing.T) {
 				}
 				return path, ""
 			},
-			refuse: true,
-			want:   []string{"is empty", "a directory"},
+			refuse:  true,
+			want:    []string{"is empty", "a directory", "holds no observations", "moving it aside"},
+			wantNot: []string{"copy"},
 		},
 	}
 
 	if runtime.GOOS != "windows" {
-		tests = append(tests, []struct {
-			name   string
-			setup  func(t *testing.T, dir string) (path, wal string)
-			refuse bool
-			want   []string
-		}{
+		tests = append(tests, []strandedCase{
 			{
 				name: "an empty database beside a link to a -wal",
 				setup: func(t *testing.T, dir string) (string, string) {
@@ -178,7 +183,27 @@ func TestStrandedWALRefusesWhatSQLiteWouldDelete(t *testing.T) {
 					return link, target + "-wal"
 				},
 				refuse: true,
-				want:   []string{filepath.Join("real", "field-docket.db-wal"), "is empty"},
+				want: []string{
+					filepath.Join("real", "field-docket.db-wal"), "is empty",
+					"and the link at",
+				},
+			},
+			{
+				name: "a link and .. on the way to a missing database",
+				setup: func(t *testing.T, dir string) (string, string) {
+					deep := filepath.Join(dir, "p", "q")
+					if err := os.MkdirAll(deep, 0o700); err != nil {
+						t.Fatalf("mkdir: %v", err)
+					}
+					symlink(t, deep, filepath.Join(dir, "a"))
+					wal := filepath.Join(dir, "p", "field-docket.db-wal")
+					writeFileAt(t, wal, stranded)
+					// Joined by hand: filepath.Join would clean "a/.." away
+					// before the link is followed, as the kernel does not.
+					return dir + "/a/../field-docket.db", wal
+				},
+				refuse: true,
+				want:   []string{filepath.Join("p", "field-docket.db-wal"), "is missing"},
 			},
 			{
 				name: "a link at the store path that leads nowhere",
@@ -187,8 +212,10 @@ func TestStrandedWALRefusesWhatSQLiteWouldDelete(t *testing.T) {
 					symlink(t, filepath.Join(dir, "nowhere.db"), path)
 					return path, ""
 				},
-				refuse: true,
-				want:   []string{"could not check"},
+				refuse:    true,
+				unchecked: true,
+				want:      []string{"could not check"},
+				wantNot:   []string{"may have observations"},
 			},
 			{
 				name: "a link to an empty database with a -wal only beside the link",
@@ -226,12 +253,21 @@ func TestStrandedWALRefusesWhatSQLiteWouldDelete(t *testing.T) {
 				}
 				return
 			}
-			if !errors.Is(err, ErrStrandedWAL) {
-				t.Fatalf("StrandedWAL = %v, want ErrStrandedWAL", err)
+			want, other := ErrStrandedWAL, ErrWALUnchecked
+			if tt.unchecked {
+				want, other = other, want
+			}
+			if !errors.Is(err, want) || errors.Is(err, other) {
+				t.Fatalf("StrandedWAL = %v, want %v and not %v", err, want, other)
 			}
 			for _, w := range tt.want {
 				if !strings.Contains(err.Error(), w) {
 					t.Errorf("refusal does not mention %q: %v", w, err)
+				}
+			}
+			for _, w := range tt.wantNot {
+				if strings.Contains(err.Error(), w) {
+					t.Errorf("refusal mentions %q: %v", w, err)
 				}
 			}
 			if wal != "" {
@@ -264,7 +300,7 @@ func TestStrandedWALRefusesWhenItCannotLook(t *testing.T) {
 	})
 
 	err := StrandedWAL(path)
-	if !errors.Is(err, ErrStrandedWAL) || !strings.Contains(err.Error(), "could not check") {
+	if !errors.Is(err, ErrWALUnchecked) || !strings.Contains(err.Error(), "could not check") {
 		t.Fatalf("StrandedWAL = %v, want a refusal saying it could not check", err)
 	}
 }
@@ -394,5 +430,30 @@ func TestStrandedWALNamesFilesByAbsolutePath(t *testing.T) {
 	}
 	if want := filepath.Join(real, "field-docket.db-wal"); !strings.Contains(err.Error(), want) {
 		t.Errorf("refusal does not name %s: %v", want, err)
+	}
+}
+
+// TestStrandedWALNamesAnUncheckablePathAbsolutely covers a relative store path
+// whose files could not be inspected: the refusal is read away from the
+// directory the server started in, so it names the path in full.
+func TestStrandedWALNamesAnUncheckablePathAbsolutely(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs symbolic links")
+	}
+	dir := t.TempDir()
+	t.Chdir(dir)
+	symlink(t, "nowhere.db", "field-docket.db")
+
+	err := StrandedWAL("field-docket.db")
+	if !errors.Is(err, ErrWALUnchecked) {
+		t.Fatalf("StrandedWAL = %v, want ErrWALUnchecked", err)
+	}
+	real, rerr := filepath.EvalSymlinks(dir)
+	if rerr != nil {
+		t.Fatalf("resolve temp dir: %v", rerr)
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, filepath.Join(dir, "field-docket.db")) && !strings.Contains(msg, filepath.Join(real, "field-docket.db")) {
+		t.Errorf("refusal does not name the store path in full: %v", err)
 	}
 }

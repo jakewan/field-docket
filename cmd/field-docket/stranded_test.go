@@ -67,10 +67,27 @@ func assertKept(t *testing.T, path string, want []byte) {
 var strandedDatabases = []struct {
 	name    string
 	present bool
+	// content overwrites a present database, which is otherwise left empty.
+	content []byte
 	state   string
 }{
-	{"an empty database", true, "is empty"},
-	{"a missing database", false, "is missing"},
+	{"an empty database", true, nil, "is empty"},
+	{"a missing database", false, nil, "is missing"},
+	// SQLite counts a one-byte file as having no pages, and the header check
+	// refuses one as too short to be a database, so this is the case where
+	// the stranded refusal has to win over the header's.
+	{"a one-byte database", true, []byte{0}, "a single byte"},
+}
+
+// strandDatabase places d's database at path beside a -wal holding wal.
+func strandDatabase(t *testing.T, path string, present bool, content, wal []byte) {
+	t.Helper()
+	strandAt(t, path, present, wal)
+	if content != nil {
+		if err := os.WriteFile(path, content, 0o600); err != nil {
+			t.Fatalf("write database: %v", err)
+		}
+	}
 }
 
 // TestServeRefusesAStrandedWAL covers the server pointed at a store whose -wal
@@ -84,7 +101,7 @@ func TestServeRefusesAStrandedWAL(t *testing.T) {
 		t.Run(d.name, func(t *testing.T) {
 			isolate(t)
 			path := filepath.Join(t.TempDir(), "field-docket.db")
-			strandAt(t, path, d.present, wal)
+			strandDatabase(t, path, d.present, d.content, wal)
 
 			target, err := resolveStore(context.Background(), storeFlags{store: path})
 			if err != nil {
@@ -131,6 +148,34 @@ func TestServeRefusesAWALStrandedAfterResolution(t *testing.T) {
 	assertKept(t, path+"-wal", wal)
 }
 
+// TestServeRefusesFilesUncheckableAfterResolution covers the same window for
+// files that could not be inspected when the store was opened, here a link at
+// the store path that leads nowhere: the refusal is served, not a startup exit.
+func TestServeRefusesFilesUncheckableAfterResolution(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs symbolic links")
+	}
+	isolate(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "field-docket.db")
+	if err := os.Symlink(filepath.Join(dir, "nowhere.db"), path); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	st, refusal, err := openServed(context.Background(), storeTarget{path: path, source: sourceFlag})
+	if st != nil {
+		if cerr := st.Close(); cerr != nil {
+			t.Errorf("close: %v", cerr)
+		}
+	}
+	if err != nil {
+		t.Fatalf("openServed failed instead of refusing: %v", err)
+	}
+	if !errors.Is(refusal, store.ErrWALUnchecked) || !strings.Contains(refusal.Error(), "named by --store") {
+		t.Fatalf("refusal = %v, want the uncheckable-files refusal naming where the path came from", refusal)
+	}
+}
+
 // TestSnapshotRefusesAStrandedWAL covers snapshot, the command meant to
 // protect the record. It refuses before opening the source, so the -wal is
 // kept and the destination, commonly the last good backup, is untouched; and
@@ -142,7 +187,7 @@ func TestSnapshotRefusesAStrandedWAL(t *testing.T) {
 		t.Run(d.name, func(t *testing.T) {
 			isolate(t)
 			source := filepath.Join(t.TempDir(), "field-docket.db")
-			strandAt(t, source, d.present, wal)
+			strandDatabase(t, source, d.present, d.content, wal)
 			dest := filepath.Join(t.TempDir(), "backup.db")
 			previous := []byte("the previous good backup")
 			if err := os.WriteFile(dest, previous, 0o600); err != nil {
@@ -207,8 +252,35 @@ func TestStrandedWALRefusalOutranksPermissions(t *testing.T) {
 			t.Fatalf("resolveStore = %v, want the refusal served rather than a startup exit", err)
 		}
 		refusal := target.refusal()
-		if !errors.Is(refusal, store.ErrStrandedWAL) || !strings.Contains(refusal.Error(), "could not check") {
-			t.Fatalf("refusal = %v, want the stranded -wal check's refusal", refusal)
+		if !errors.Is(refusal, store.ErrWALUnchecked) || !strings.Contains(refusal.Error(), "could not check") {
+			t.Fatalf("refusal = %v, want the refusal for files that could not be inspected", refusal)
+		}
+		if errors.Is(refusal, store.ErrStrandedWAL) {
+			t.Errorf("refusal claims a -wal at risk that was never seen: %v", refusal)
+		}
+	})
+
+	t.Run("a stranded -wal whose permissions cannot all be read", func(t *testing.T) {
+		isolate(t)
+		// Short enough that its -wal can be inspected and found stranded,
+		// and long enough that its -journal cannot, so the permission
+		// inspection stops short.
+		path := filepath.Join(t.TempDir(), strings.Repeat("x", 255-len("-wal")))
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Skipf("cannot create a file with a %d-byte name here: %v", len(filepath.Base(path)), err)
+		}
+		strandAt(t, path, true, wal)
+
+		target, err := resolveStore(context.Background(), storeFlags{store: path})
+		if err != nil {
+			t.Fatalf("resolveStore = %v, want the refusal served rather than a startup exit", err)
+		}
+		refusal := target.refusal()
+		if !errors.Is(refusal, store.ErrStrandedWAL) {
+			t.Fatalf("refusal = %v, want the stranded -wal refusal", refusal)
+		}
+		if !strings.Contains(refusal.Error(), "could not all be checked") {
+			t.Errorf("refusal drops the incomplete permission inspection: %v", refusal)
 		}
 	})
 }

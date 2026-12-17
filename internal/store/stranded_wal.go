@@ -9,8 +9,13 @@ import (
 )
 
 // ErrStrandedWAL reports a store path whose -wal may hold observations its
-// database does not, or one where that could not be checked.
+// database does not.
 var ErrStrandedWAL = errors.New("the store may have observations only in its -wal")
+
+// ErrWALUnchecked reports a store path whose files could not be inspected, so
+// whether opening it would delete a -wal is unknown. It claims no -wal is at
+// risk, only that none could be ruled out.
+var ErrWALUnchecked = errors.New("the store's files could not be inspected")
 
 // StrandedWAL refuses a store path that SQLite's open would strip of its -wal.
 //
@@ -24,8 +29,10 @@ var ErrStrandedWAL = errors.New("the store may have observations only in its -wa
 // connection to the path, and it is made on the same terms SQLite decides on:
 //
 //   - The page count is the file size rounded up to whole pages
-//     (pagerPagecount), so any non-empty database is safe; only an empty one,
-//     or a missing one that something then creates empty, is not.
+//     (pagerPagecount), and the size of a one-byte file is reported as zero
+//     (os_unix.c, unixFileSize, a workaround for a filesystem that writes that
+//     byte itself). So a database of more than one byte is safe; an empty or
+//     one-byte one, or a missing one that something then creates empty, is not.
 //   - A -wal counts as present when stat, which follows links, finds a file
 //     that is non-empty or not a regular file (os_unix.c, unixAccess). An
 //     empty -wal, or a link to nothing, is left alone.
@@ -46,8 +53,9 @@ var ErrStrandedWAL = errors.New("the store may have observations only in its -wa
 // before another session's first page and its -wal seen just after would pair
 // two states that were never true together.
 //
-// Whatever cannot be inspected is refused rather than passed, since passing it
-// would let the open delete the -wal this exists to keep. What the check cannot
+// Whatever cannot be inspected is refused rather than passed, with
+// ErrWALUnchecked, since passing it would let the open delete the -wal this
+// exists to keep. What the check cannot
 // rule out is a database replaced by something outside field-docket between
 // this check and the open. And if SQLite ever stopped deleting the -wal, this
 // would go on refusing a state SQLite then handled: loudly, not silently.
@@ -58,9 +66,13 @@ func StrandedWAL(path string) error {
 // strandedWAL is StrandedWAL with the stat call supplied, so a spec can change
 // the files between its two reads.
 func strandedWAL(path string, stat func(string) (os.FileInfo, error)) error {
-	db, err := resolveDatabasePath(path)
+	abs, err := absolutePath(path)
 	if err != nil {
 		return uncheckable(path, err)
+	}
+	db, err := resolveDatabasePath(abs)
+	if err != nil {
+		return uncheckable(abs, err)
 	}
 	walPath := db + "-wal"
 	wal, err := stat(walPath)
@@ -68,7 +80,7 @@ func strandedWAL(path string, stat func(string) (os.FileInfo, error)) error {
 		return nil
 	}
 	if err != nil {
-		return uncheckable(path, err)
+		return uncheckable(abs, err)
 	}
 	if wal.Mode().IsRegular() && wal.Size() == 0 {
 		return nil
@@ -79,13 +91,40 @@ func strandedWAL(path string, stat func(string) (os.FileInfo, error)) error {
 	switch {
 	case missing:
 	case err != nil:
-		return uncheckable(path, err)
-	// Anything but an empty regular file has a page to SQLite, or is not a
-	// database at all, which the header check refuses in its own terms.
-	case !info.Mode().IsRegular() || info.Size() > 0:
+		return uncheckable(abs, err)
+	// Anything but a regular file of at most one byte has a page to SQLite,
+	// or is not a database at all, which the header check refuses in its own
+	// terms.
+	case !info.Mode().IsRegular() || info.Size() > 1:
 		return nil
 	}
-	return strandedError(db, missing, walPath, wal)
+
+	// A link at the store path leads to the files named; moving them aside
+	// would leave it leading nowhere, which is refused in turn.
+	link := ""
+	if li, lerr := os.Lstat(abs); lerr == nil && li.Mode()&os.ModeSymlink != 0 {
+		link = abs
+	}
+	var size int64
+	if !missing {
+		size = info.Size()
+	}
+	return strandedError(db, missing, size, walPath, wal, link)
+}
+
+// absolutePath makes path absolute so a refusal names files an operator
+// elsewhere can find. The working directory is prefixed rather than
+// filepath.Abs used, which would clean "a/.." lexically before the links are
+// resolved, when the kernel resolves ".." from wherever a link "a" points.
+func absolutePath(path string) (string, error) {
+	if filepath.IsAbs(path) {
+		return path, nil
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	return wd + string(filepath.Separator) + path, nil
 }
 
 // resolveDatabasePath names the database SQLite would open for path, through
@@ -94,27 +133,25 @@ func strandedWAL(path string, stat func(string) (os.FileInfo, error)) error {
 // there; where the directory is missing too, there is nothing to find. A link
 // that leads nowhere is an error, and so refused.
 func resolveDatabasePath(path string) (string, error) {
-	// Made absolute so the refusal names files an operator elsewhere can find.
-	// The working directory is prefixed rather than filepath.Abs used, which
-	// would clean "a/.." lexically before the links are resolved, when the
-	// kernel resolves ".." from wherever a link "a" points.
-	if !filepath.IsAbs(path) {
-		wd, err := os.Getwd()
-		if err != nil {
-			return "", err
-		}
-		path = wd + string(filepath.Separator) + path
-	}
 	_, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		dir, derr := filepath.EvalSymlinks(filepath.Dir(path))
+		// Split at the last separator rather than with filepath.Dir, which
+		// cleans "a/.." away before EvalSymlinks can follow the link "a".
+		i := strings.LastIndex(path, string(filepath.Separator))
+		dir, base := path[:i], path[i+1:]
+		// A file at the root leaves only the volume name: "" here, "C:" on
+		// Windows, which would name the working directory, not the root.
+		if dir == filepath.VolumeName(path) {
+			dir += string(filepath.Separator)
+		}
+		resolved, derr := filepath.EvalSymlinks(dir)
 		if errors.Is(derr, os.ErrNotExist) {
 			return path, nil
 		}
 		if derr != nil {
 			return "", derr
 		}
-		return filepath.Join(dir, filepath.Base(path)), nil
+		return filepath.Join(resolved, base), nil
 	}
 	if err != nil {
 		return "", err
@@ -124,23 +161,34 @@ func resolveDatabasePath(path string) (string, error) {
 
 // uncheckable refuses a path whose files could not be inspected.
 func uncheckable(path string, cause error) error {
-	return fmt.Errorf("%w: could not check whether a -wal beside %s holds observations (%w)",
-		ErrStrandedWAL, path, cause)
+	return fmt.Errorf("%w: could not check whether opening %s would delete a -wal beside it (%w)",
+		ErrWALUnchecked, path, cause)
 }
 
 // strandedError describes a -wal SQLite would delete, and names the files to
 // copy before anything is changed: a copy is the only way back, and the -shm
-// goes with it because the -wal is read through it.
-func strandedError(db string, missing bool, walPath string, wal os.FileInfo) error {
+// goes with it because the -wal is read through it. A -wal that is no regular
+// file holds no observations, and copying a named pipe would wait forever on
+// a writer, so for one the advice is only to move it. link, where the store
+// path is a link to db, has to go too, or it is left leading nowhere.
+func strandedError(db string, missing bool, size int64, walPath string, wal os.FileInfo, link string) error {
 	state := "is empty"
-	if missing {
+	switch {
+	case missing:
 		state = "is missing"
+	case size == 1:
+		state = "holds a single byte, which SQLite counts as no pages"
 	}
-	held := fmt.Sprintf("holds %d bytes, which may be observations not yet written into the database; "+
-		"opening the database with SQLite — the sqlite3 shell, another tool, or a field-docket build older "+
-		"than this one — deletes that -wal", wal.Size())
+	alsoLink := ""
+	if link != "" {
+		alsoLink = ", and the link at " + link + " with them,"
+	}
+
 	if !wal.Mode().IsRegular() {
-		held = "is " + describeType(wal.Mode()) + ", which opening the database with SQLite would try to delete"
+		return fmt.Errorf("%w: the database %s %s, but the -wal beside it, %s, is %s, which opening the "+
+			"database with SQLite would try to delete. It holds no observations, so moving it aside%s lets "+
+			"field-docket create a new store at the store path", ErrStrandedWAL, db, state, walPath,
+			describeType(wal.Mode()), strings.Replace(alsoLink, "them", "it", 1))
 	}
 
 	files := []string{walPath}
@@ -150,14 +198,16 @@ func strandedError(db string, missing bool, walPath string, wal os.FileInfo) err
 	if !missing {
 		files = append(files, db)
 	}
-
 	them := "them"
 	if len(files) == 1 {
 		them = "it"
 	}
-	return fmt.Errorf("%w: the database %s %s, but the -wal beside it, %s, %s. Before changing anything, "+
-		"copy %s somewhere safe; once the copy is safe, moving %s aside lets field-docket create a new "+
-		"store at this path", ErrStrandedWAL, db, state, walPath, held, joinFiles(files), them)
+	return fmt.Errorf("%w: the database %s %s, but the -wal beside it, %s, holds %d bytes, which may be "+
+		"observations not yet written into the database; opening the database with SQLite — the sqlite3 "+
+		"shell, another tool, or a field-docket build older than this one — deletes that -wal. Before "+
+		"changing anything, copy %s somewhere safe; once the copy is safe, moving %s aside%s lets "+
+		"field-docket create a new store at the store path", ErrStrandedWAL, db, state, walPath, wal.Size(),
+		joinFiles(files), them, alsoLink)
 }
 
 // joinFiles lists paths as a reader would: "a", "a and b", "a, b and c".

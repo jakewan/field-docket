@@ -40,4 +40,9 @@ func TestStrandedWALRefusesANonRegularWAL(t *testing.T) {
 	if !errors.Is(err, ErrStrandedWAL) || !strings.Contains(err.Error(), "a named pipe") {
 		t.Fatalf("StrandedWAL = %v, want a refusal naming the pipe", err)
 	}
+	// Copying a pipe reads from it, which waits for a writer that never comes,
+	// and it holds nothing to keep.
+	if strings.Contains(err.Error(), "copy") {
+		t.Errorf("refusal says to copy the pipe: %v", err)
+	}
 }

@@ -459,7 +459,7 @@ func TestResolveStoreKeepsAHeaderRefusalWhenPermissionsCannotAllBeRead(t *testin
 		// its -journal cannot, so the permission inspection stops short.
 		path := filepath.Join(t.TempDir(), strings.Repeat("x", 255-len("-wal")))
 		if err := os.WriteFile(path, nil, 0o600); err != nil {
-			t.Skipf("cannot create a file with a %d-byte name here: %v", 255, err)
+			t.Skipf("cannot create a file with a %d-byte name here: %v", len(filepath.Base(path)), err)
 		}
 		if _, err := resolveStore(context.Background(), storeFlags{store: path}); err == nil {
 			t.Error("resolveStore succeeded, want the incomplete permission inspection to stop it")

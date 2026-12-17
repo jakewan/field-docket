@@ -85,14 +85,14 @@ func main() {
 // and schema, never from an observation, and served through both tools it
 // reaches the calling agent rather than only the client's log. The header
 // check in resolveStore refuses what a header alone can show; this refuses what
-// only the schema shows. A -wal stranded after resolveStore looked is refused
-// the same way.
+// only the schema shows. A -wal stranded after resolveStore looked, or files
+// that could no longer be inspected, are refused the same way.
 func openServed(ctx context.Context, t storeTarget) (*store.Store, error, error) {
 	st, err := store.Open(ctx, t.path)
 	switch {
 	case errors.Is(err, store.ErrNotAStore):
 		return nil, t.notAStoreError(err, serveRefusal), nil
-	case errors.Is(err, store.ErrStrandedWAL):
+	case errors.Is(err, store.ErrStrandedWAL), errors.Is(err, store.ErrWALUnchecked):
 		return nil, t.strandedError(err), nil
 	}
 	return st, nil, err
@@ -118,8 +118,9 @@ func (t storeTarget) notAStoreError(cause error, refusing string) error {
 		displayPath(t.path), t.origin(), refusing, cause, t.pathAdvice(), t.permissionNote())
 }
 
-// strandedError explains a store path whose -wal opening would delete. The
-// wording is the same on both entry points, since neither opens the store.
+// strandedError explains a store path whose -wal opening would delete, or
+// whose files could not be inspected to rule that out. The wording is the same
+// on both entry points, since neither opens the store.
 func (t storeTarget) strandedError(cause error) error {
 	return fmt.Errorf("the store path %s (%s) is not opened: %w.%s",
 		displayPath(t.path), t.origin(), cause, t.permissionNote())
@@ -200,7 +201,8 @@ type storeTarget struct {
 	notAStore error
 
 	// stranded is set when opening the store would let SQLite delete a -wal
-	// that may hold observations, or when that could not be checked.
+	// that may hold observations (store.ErrStrandedWAL), or when that could
+	// not be checked (store.ErrWALUnchecked).
 	stranded error
 
 	// header is what the header of the file at path showed, short of refusing
@@ -351,12 +353,16 @@ func resolveStore(ctx context.Context, flags storeFlags) (storeTarget, error) {
 		}
 	}
 
-	// Opening an empty or missing database deletes a -wal beside it, so a
-	// -wal that may hold observations is refused before anything opens the
-	// path. A file the header has refused is non-empty or no regular file,
-	// which leaves SQLite nothing to delete, so it is not checked again here.
-	if target.notAStore == nil {
-		target.stranded = store.StrandedWAL(target.path)
+	// Opening a database with no pages deletes a -wal beside it, so a -wal
+	// that may hold observations is refused before anything opens the path,
+	// and ahead of the header refusal: a one-byte file is both too short to
+	// be a store and, to SQLite, a database with no pages, and the operator's
+	// next step, opening it to see what it is, would delete the -wal. Files
+	// that merely could not be inspected add nothing to a header refusal,
+	// since that file is not opened either way.
+	target.stranded = store.StrandedWAL(target.path)
+	if target.notAStore != nil && errors.Is(target.stranded, store.ErrWALUnchecked) {
+		target.stranded = nil
 	}
 	refused := target.notAStore != nil || target.stranded != nil
 
@@ -506,7 +512,7 @@ func runSnapshot(ctx context.Context, args []string) error {
 	switch {
 	case errors.Is(err, store.ErrNotAStore):
 		return target.notAStoreError(err, snapshotRefusal)
-	case errors.Is(err, store.ErrStrandedWAL):
+	case errors.Is(err, store.ErrStrandedWAL), errors.Is(err, store.ErrWALUnchecked):
 		return target.strandedError(err)
 	}
 
