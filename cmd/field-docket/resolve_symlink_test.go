@@ -264,12 +264,16 @@ func TestResolveStoreRefusesAPathItsMissingDirectoryWouldRedirect(t *testing.T) 
 // path the refusal names is the one to paste, so it has to come out in a form
 // the config reads back as that path. The names with quotes, brackets and a
 // backslash are literal where they sit in an absolute path, and are here so
-// that quoting the path does not break them.
+// that quoting the path does not break them. The invisible and bidirectional
+// characters, and the spaces at a name's ends, are here because a YAML reader
+// may treat any of them as layout rather than as part of the name.
 func TestResolveStoreExemptsAStoreWhosePathYAMLWouldMisread(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("file mode bits are synthesised on Windows")
 	}
-	for _, name := range []string{"a: b", "notes #draft", "tab:\tafter", "line\nbreak", "&anchor", "[set]", "'quoted'", `back\slash "dq"`} {
+	for _, name := range []string{"a: b", "notes #draft", "tab:\tafter", "line\nbreak", "&anchor", "[set]", "'quoted'", `back\slash "dq"`,
+		"zero\u200bwidth", "bom\ufeff", "line\u2028sep", "para\u2029sep", "nb\u00a0sp", "soft\u00adhyphen",
+		"rtl\u202eoverride", "non\ufffechar", "nel\u0085line", " lead", "trail "} {
 		t.Run(name, func(t *testing.T) {
 			isolate(t)
 			dir := filepath.Join(resolvedTempDir(t), name)
@@ -315,8 +319,9 @@ func TestResolveStoreExemptsAStoreWhosePathYAMLWouldMisread(t *testing.T) {
 // TestSnapshotFailsThroughALinkedSidecar pins what the refusal's advice rests
 // on: SQLite opens its sidecars without following links, and so fails to open
 // a docket whose -wal or -shm is a symbolic link, or whose -journal is one
-// leading to a non-empty file, which it takes as a journal to roll back. If this changes, the refusal is withholding a snapshot and an
-// exemption that would work.
+// leading to a non-empty file, which it takes as a journal to roll back. If
+// this changes, the refusal is withholding a snapshot and an exemption that
+// would work.
 func TestSnapshotFailsThroughALinkedSidecar(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("needs symbolic links")
