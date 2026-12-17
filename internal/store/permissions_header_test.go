@@ -20,10 +20,11 @@ func TestUnsafeStoreErrorSaysOnlyWhatTheHeaderShows(t *testing.T) {
 	path := "/state/field-docket/field-docket.db"
 	advice := "check that --store names the store you meant"
 	loose := []PermissionIssue{{Path: path, Mode: 0o644}}
-	// Opening a database with no pages deletes a -wal beside it, so where no
-	// docket header is there to protect, the advice to copy first is what keeps
-	// a stray -wal's observations from going with it.
-	copyFirst := "copy the files at and beside this path"
+	// A -wal that opening would delete is refused before this refusal is
+	// reached, so where no docket header is at the path, any -wal beside it
+	// holds nothing, and warning that opening deletes it would be warning
+	// about nothing.
+	deletesWAL := "deletes a -wal"
 
 	tests := []struct {
 		name    string
@@ -70,10 +71,9 @@ func TestUnsafeStoreErrorSaysOnlyWhatTheHeaderShows(t *testing.T) {
 			name:  "an empty file",
 			store: UnsafeStore{Path: path, Header: HeaderEmpty, PathAdvice: advice, Issues: loose},
 			want: []string{
-				"empty", copyFirst, "deletes a -wal left beside it",
-				"chmod 0600 " + path, "allow_unsafe_permissions",
+				"empty", "chmod 0600 " + path, "allow_unsafe_permissions",
 			},
-			wantNot: []string{"this docket is not being served", "modified", "snapshot", "no store has been made"},
+			wantNot: []string{"this docket is not being served", "modified", "snapshot", "no store has been made", deletesWAL},
 		},
 		{
 			name: "loose files beside a path with no database",
@@ -82,10 +82,9 @@ func TestUnsafeStoreErrorSaysOnlyWhatTheHeaderShows(t *testing.T) {
 				Issues: []PermissionIssue{{Path: path + "-wal", Mode: 0o644}},
 			},
 			want: []string{
-				"no database at the path", path + "-wal", copyFirst, "deletes a -wal left beside it",
-				"chmod 0600 " + path + "-wal",
+				"no database at the path", path + "-wal", "chmod 0600 " + path + "-wal",
 			},
-			wantNot: []string{"this docket is not being served", "modified", "snapshot", "does not carry", "left them there"},
+			wantNot: []string{"this docket is not being served", "modified", "snapshot", "does not carry", "left them there", deletesWAL},
 		},
 	}
 	for _, tt := range tests {

@@ -85,11 +85,15 @@ func main() {
 // and schema, never from an observation, and served through both tools it
 // reaches the calling agent rather than only the client's log. The header
 // check in resolveStore refuses what a header alone can show; this refuses what
-// only the schema shows.
+// only the schema shows. A -wal stranded after resolveStore looked is refused
+// the same way.
 func openServed(ctx context.Context, t storeTarget) (*store.Store, error, error) {
 	st, err := store.Open(ctx, t.path)
-	if errors.Is(err, store.ErrNotAStore) {
+	switch {
+	case errors.Is(err, store.ErrNotAStore):
 		return nil, t.notAStoreError(err, serveRefusal), nil
+	case errors.Is(err, store.ErrStrandedWAL):
+		return nil, t.strandedError(err), nil
 	}
 	return st, nil, err
 }
@@ -110,6 +114,21 @@ const (
 // or altered at its own path; reading the refusal as only a wrong path would
 // leave that docket unexamined.
 func (t storeTarget) notAStoreError(cause error, refusing string) error {
+	return fmt.Errorf("the store path %s (%s) holds a file %s (%w); no schema or application ID was written to it; %s.%s",
+		displayPath(t.path), t.origin(), refusing, cause, t.pathAdvice(), t.permissionNote())
+}
+
+// strandedError explains a store path whose -wal opening would delete. The
+// wording is the same on both entry points, since neither opens the store.
+func (t storeTarget) strandedError(cause error) error {
+	return fmt.Errorf("the store path %s (%s) is not opened: %w.%s",
+		displayPath(t.path), t.origin(), cause, t.permissionNote())
+}
+
+// permissionNote carries the permission findings into a refusal that stands
+// in place of the permission refusal, so what the modes show is not lost
+// behind it.
+func (t storeTarget) permissionNote() string {
 	note := ""
 	if t.permErr != nil {
 		note = fmt.Sprintf(" Its permissions could not all be checked (%v).", t.permErr)
@@ -120,8 +139,7 @@ func (t storeTarget) notAStoreError(cause error, refusing string) error {
 			"outside it, and if this path is where your docket was, something outside field-docket replaced or " +
 			"altered this file."
 	}
-	return fmt.Errorf("the store path %s (%s) holds a file %s (%w); no schema or application ID was written to it; %s.%s",
-		displayPath(t.path), t.origin(), refusing, cause, t.pathAdvice(), note)
+	return note
 }
 
 // pathAdvice says how to check that the store path names the store the operator
@@ -181,6 +199,10 @@ type storeTarget struct {
 	// docket, and its advice to repair or exempt the file, presume a docket.
 	notAStore error
 
+	// stranded is set when opening the store would let SQLite delete a -wal
+	// that may hold observations, or when that could not be checked.
+	stranded error
+
 	// header is what the header of the file at path showed, short of refusing
 	// it, and headerErr why it could not be read when it could not. The
 	// permission refusal is worded by them.
@@ -199,6 +221,9 @@ type storeTarget struct {
 func (t storeTarget) refusal() error {
 	if t.unnamed != nil {
 		return t.unnamed
+	}
+	if t.stranded != nil {
+		return t.strandedError(t.stranded)
 	}
 	if t.notAStore != nil {
 		return t.notAStoreError(t.notAStore, serveRefusal)
@@ -326,21 +351,31 @@ func resolveStore(ctx context.Context, flags storeFlags) (storeTarget, error) {
 		}
 	}
 
-	// A file the header refuses is not served whatever its modes are, so an
+	// Opening an empty or missing database deletes a -wal beside it, so a
+	// -wal that may hold observations is refused before anything opens the
+	// path. A file the header has refused is non-empty or no regular file,
+	// which leaves SQLite nothing to delete, so it is not checked again here.
+	if target.notAStore == nil {
+		target.stranded = store.StrandedWAL(target.path)
+	}
+	refused := target.notAStore != nil || target.stranded != nil
+
+	// A file refused already is not served whatever its modes are, so an
 	// inspection that stops short changes nothing about it and is reported
 	// with it. For any other file it leaves the modes unknown, which is no
 	// basis to serve it.
 	issues, err := store.CheckPermissions(target.path)
 	if err != nil {
-		if target.notAStore == nil {
+		if !refused {
 			return storeTarget{}, err
 		}
 		target.permErr = err
 	}
 	target.issues = issues
 	// The exemption says a store's loose modes are acceptable, which is no
-	// reason to serve a file that is not a store, so it is not consulted for one.
-	if len(issues) == 0 || target.notAStore != nil {
+	// reason to serve a file refused for something else, so it is not
+	// consulted for one.
+	if len(issues) == 0 || refused {
 		return target, nil
 	}
 
@@ -445,6 +480,12 @@ func runSnapshot(ctx context.Context, args []string) error {
 	if target.unnamed != nil {
 		return target.unnamed
 	}
+	// Before the absent-store check: a -wal beside a missing database is what
+	// the operator most needs to hear about, and the open below would not get
+	// that far.
+	if target.stranded != nil {
+		return target.strandedError(target.stranded)
+	}
 	// Opening an absent store creates an empty one, and the snapshot would then
 	// replace whatever is at the destination — commonly the last good backup —
 	// with a copy of it.
@@ -462,8 +503,11 @@ func runSnapshot(ctx context.Context, args []string) error {
 	// interrupted first open), or vanish before the open, and Open would make
 	// either into an empty store whose copy then replaces the destination.
 	st, err := store.OpenExisting(ctx, target.path)
-	if errors.Is(err, store.ErrNotAStore) {
+	switch {
+	case errors.Is(err, store.ErrNotAStore):
 		return target.notAStoreError(err, snapshotRefusal)
+	case errors.Is(err, store.ErrStrandedWAL):
+		return target.strandedError(err)
 	}
 
 	// Unlike the serve path, a snapshot of a suspect store still runs. Capturing
