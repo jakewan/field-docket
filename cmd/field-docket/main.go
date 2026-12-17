@@ -85,14 +85,16 @@ func main() {
 // and schema, never from an observation, and served through both tools it
 // reaches the calling agent rather than only the client's log. The header
 // check in resolveStore refuses what a header alone can show; this refuses what
-// only the schema shows. A -wal stranded after resolveStore looked, or files
-// that could no longer be inspected, are refused the same way.
+// only the schema shows. A -wal stranded after resolveStore looked, files
+// that could no longer be inspected, or a path that reached an existing store
+// only once its directory was made, are refused the same way.
 func openServed(ctx context.Context, t storeTarget) (*store.Store, error, error) {
 	st, err := store.Open(ctx, t.path)
 	switch {
 	case errors.Is(err, store.ErrNotAStore):
 		return nil, t.notAStoreError(err, serveRefusal), nil
-	case errors.Is(err, store.ErrStrandedWAL), errors.Is(err, store.ErrWALUnchecked):
+	case errors.Is(err, store.ErrStrandedWAL), errors.Is(err, store.ErrWALUnchecked),
+		errors.Is(err, store.ErrPathMoved):
 		return nil, t.strandedError(err), nil
 	}
 	return st, nil, err
@@ -119,8 +121,9 @@ func (t storeTarget) notAStoreError(cause error, refusing string) error {
 }
 
 // strandedError explains a store path whose -wal opening would delete, or
-// whose files could not be inspected to rule that out. The wording is the same
-// on both entry points, since neither opens the store.
+// whose files could not be inspected to rule that out, or that led to a store
+// the permission check never saw. The wording is the same on both entry
+// points, since neither opens the store.
 func (t storeTarget) strandedError(cause error) error {
 	return fmt.Errorf("the store path %s (%s) is not opened: %w.%s",
 		displayPath(t.path), t.origin(), cause, t.permissionNote())

@@ -209,3 +209,49 @@ func TestResolveStoreBridgesALinkInTheNoteOnAnotherRefusal(t *testing.T) {
 		t.Errorf("note names the target's files without saying the store path leads there:\n%s", msg)
 	}
 }
+
+// TestServeRefusesADocketMakingTheDirectoryReveals covers a store path that
+// reaches an existing docket only once its directory is made, after the
+// permission check found nothing there. Like a -wal stranded after that check,
+// it is served as a refusal rather than ending the server with a reason only
+// the client's log would see, and the docket it reached is not opened.
+func TestServeRefusesADocketMakingTheDirectoryReveals(t *testing.T) {
+	isolate(t)
+	dir := resolvedTempDir(t)
+	for _, d := range []string{filepath.Join(dir, "real", "sub"), filepath.Join(dir, "real", "new")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(dir, "real", "sub"), filepath.Join(dir, "link")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	docket := filepath.Join(dir, "real", "new", "field-docket.db")
+	seedStore(t, docket)
+	if err := os.Chmod(docket, 0o644); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+
+	// Joined by hand, since filepath.Join would clean the ".." away.
+	path := dir + "/new/../link/../new/field-docket.db"
+	target, err := resolveStore(context.Background(), storeFlags{store: path})
+	if err != nil {
+		t.Fatalf("resolveStore: %v", err)
+	}
+	if len(target.issues) != 0 {
+		t.Fatalf("the permission check saw the docket before the directory was made: %v", target.issues)
+	}
+	st, refusal, err := openServed(context.Background(), target)
+	if st != nil {
+		if cerr := st.Close(); cerr != nil {
+			t.Errorf("close: %v", cerr)
+		}
+		t.Fatalf("openServed opened the docket the permission check never saw")
+	}
+	if err != nil {
+		t.Fatalf("openServed failed instead of refusing: %v", err)
+	}
+	if !errors.Is(refusal, store.ErrPathMoved) || !strings.Contains(refusal.Error(), docket) {
+		t.Errorf("refusal = %v, want ErrPathMoved naming %s", refusal, docket)
+	}
+}

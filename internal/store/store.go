@@ -402,6 +402,21 @@ func open(ctx context.Context, path string, existing bool, opts []Option) (s *St
 //
 // created reports whether this call made the file, as opposed to finding one.
 func createStoreFile(path string) (created bool, err error) {
+	_, lerr := os.Lstat(path)
+	return prepareStoreFile(path, !errors.Is(lerr, os.ErrNotExist))
+}
+
+// prepareStoreFile is createStoreFile once whether anything was at path
+// before the directory was made is known: foundBefore.
+//
+// Where nothing was, the permission check found nothing to inspect, so a file
+// found now is one nothing has looked at. Usually that is another session's
+// store, created as this one started, and it sits in the directory made for
+// it. But the directory made is path's lexical parent, which filepath.Dir
+// cleans, while the kernel takes a ".." from wherever a link before it leads;
+// a missing component that the directory supplies can then turn path toward
+// a store elsewhere, and that one is refused rather than opened unchecked.
+func prepareStoreFile(path string, foundBefore bool) (created bool, err error) {
 	if merr := os.MkdirAll(filepath.Dir(path), 0o700); merr != nil {
 		return false, fmt.Errorf("creating store directory: %w", merr)
 	}
@@ -422,7 +437,31 @@ func createStoreFile(path string) (created bool, err error) {
 	case !errors.Is(err, os.ErrExist):
 		return false, fmt.Errorf("creating store file: %w", err)
 	}
+	if !foundBefore {
+		if merr := movedOnMaking(path); merr != nil {
+			return false, merr
+		}
+	}
 	return false, nil
+}
+
+// movedOnMaking refuses a path whose file is not in the directory made for
+// it.
+func movedOnMaking(path string) error {
+	made, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if err != nil {
+		return fmt.Errorf("resolving store directory: %w", err)
+	}
+	db, err := resolveDatabasePath(path)
+	if err != nil {
+		return fmt.Errorf("resolving store path: %w", err)
+	}
+	if filepath.Dir(db) == made {
+		return nil
+	}
+	return fmt.Errorf("%w: it now leads to %s, whose permissions were not checked; "+
+		"to use that store, name it as the store path so they are checked before it is opened",
+		ErrPathMoved, db)
 }
 
 // probe admits the database at path as Open would, through a connection that

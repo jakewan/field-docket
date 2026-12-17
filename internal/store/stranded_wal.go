@@ -16,6 +16,10 @@ var ErrStrandedWAL = errors.New("the store may have observations only in its -wa
 // risk, only that none could be ruled out.
 var ErrWALUnchecked = errors.New("the store's files could not be inspected")
 
+// ErrPathMoved reports a store path that led to no file until Open made its
+// directory, and then led to one that existed already.
+var ErrPathMoved = errors.New("the store path led to an existing store only once its directory was made")
+
 // StrandedWAL refuses a store path that SQLite's open would strip of its -wal.
 //
 // Committed observations can sit in a WAL-mode store's -wal until a checkpoint

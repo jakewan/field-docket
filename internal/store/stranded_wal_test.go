@@ -594,3 +594,68 @@ func TestOpenKeepsToTheDirectoryItWasOpenedIn(t *testing.T) {
 	}
 	assertUnchanged(t, filepath.Join(second, "field-docket.db-wal"), stranded)
 }
+
+// TestOpenRefusesADocketMakingTheDirectoryReveals covers a path whose meaning
+// changes when Open makes its directory and which then reaches an existing
+// docket. The permission check ran while a component was missing, so it found
+// nothing; the docket it now reaches was never inspected, and opening it would
+// serve files nothing has looked at.
+func TestOpenRefusesADocketMakingTheDirectoryReveals(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs symbolic links")
+	}
+	dir := realTempDir(t)
+	if err := os.MkdirAll(filepath.Join(dir, "real", "sub"), 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "real", "new"), 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	symlink(t, filepath.Join(dir, "real", "sub"), filepath.Join(dir, "link"))
+	docket := filepath.Join(dir, "real", "new", "field-docket.db")
+	closedStoreAt(t, docket)
+	before, err := os.ReadFile(docket)
+	if err != nil {
+		t.Fatalf("read docket: %v", err)
+	}
+
+	// Joined by hand, since filepath.Join would clean the ".." away.
+	path := dir + "/new/../link/../new/field-docket.db"
+	st, err := Open(context.Background(), path)
+	if err == nil {
+		if cerr := st.Close(); cerr != nil {
+			t.Errorf("close: %v", cerr)
+		}
+	}
+	if !errors.Is(err, ErrPathMoved) {
+		t.Fatalf("Open = %v, want ErrPathMoved", err)
+	}
+	if !strings.Contains(err.Error(), docket) {
+		t.Errorf("the refusal does not name the docket it reached, %s: %v", docket, err)
+	}
+	assertUnchanged(t, docket, before)
+	if _, serr := os.Stat(docket + "-wal"); !errors.Is(serr, os.ErrNotExist) {
+		t.Errorf("the docket was opened: a -wal appeared beside it (stat: %v)", serr)
+	}
+}
+
+// TestOpenServesAStoreAnotherSessionCreatedAsItMadeTheDirectory covers the
+// race that refusal must not catch: several sessions starting on a store whose
+// directory does not exist yet. One makes the directory and the file; another,
+// having found nothing, then finds that file where it made the directory for
+// it, which is the normal cold start rather than a path that moved.
+func TestOpenServesAStoreAnotherSessionCreatedAsItMadeTheDirectory(t *testing.T) {
+	dir := realTempDir(t)
+	path := filepath.Join(dir, "state", "field-docket", "field-docket.db")
+	created, err := createStoreFile(path)
+	if err != nil || !created {
+		t.Fatalf("first session: created = %v, err = %v", created, err)
+	}
+	created, err = prepareStoreFile(path, false)
+	if err != nil {
+		t.Fatalf("second session, which found nothing before making the directory: %v", err)
+	}
+	if created {
+		t.Errorf("second session reports creating a file the first already made")
+	}
+}
