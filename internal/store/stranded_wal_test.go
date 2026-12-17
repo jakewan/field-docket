@@ -459,6 +459,18 @@ func TestStrandedWALNamesAnUncheckablePathAbsolutely(t *testing.T) {
 	}
 }
 
+// realTempDir is t.TempDir with any link in its path resolved, for a spec
+// that compares a path with one the check resolved, as it resolves the
+// store path the way SQLite does.
+func realTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("resolve temp dir: %v", err)
+	}
+	return dir
+}
+
 // fakeInfo is a regular file of a given size, for sizes no test can write.
 type fakeInfo struct{ size int64 }
 
@@ -471,9 +483,9 @@ func (f fakeInfo) Sys() any           { return nil }
 
 // TestStrandedWALRefusesASizeWhosePageCountWraps covers a database so large
 // that SQLite's page count, held in 32 bits, can wrap to zero, which the pager
-// reads as no pages (pager.c, pagerPagecount). Below the smallest size that
-// can wrap at any page size the database is safe; above it, whether it wraps
-// depends on a page size this check does not read, so it refuses.
+// reads as no pages (pager.c, pagerPagecount). The count depends on a page
+// size this check does not read, so a size that wraps at any page size SQLite
+// allows is refused, and a size that wraps at none is not.
 func TestStrandedWALRefusesASizeWhosePageCountWraps(t *testing.T) {
 	const smallestPage = 512
 	tests := []struct {
@@ -482,11 +494,13 @@ func TestStrandedWALRefusesASizeWhosePageCountWraps(t *testing.T) {
 		refuse bool
 	}{
 		{"the largest size that cannot wrap", (1<<32 - 1) * smallestPage, false},
+		{"a size that wraps at no page size", 2<<40 + 4096, false},
+		{"the smallest size that wraps", (1<<32-1)*smallestPage + 1, true},
 		{"a size that wraps at 4096-byte pages", (1 << 32) * 4096, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "field-docket.db")
+			path := filepath.Join(realTempDir(t), "field-docket.db")
 			writeFileAt(t, path, nil)
 			writeFileAt(t, path+"-wal", strandedWALBytes(t))
 			stat := func(p string) (os.FileInfo, error) {

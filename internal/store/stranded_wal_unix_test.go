@@ -54,7 +54,7 @@ func TestStrandedWALRefusesANonRegularWAL(t *testing.T) {
 // aside, and only regular files copied.
 func TestStrandedWALSaysToMoveWhatItCannotCopy(t *testing.T) {
 	t.Run("a named pipe at the -shm", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "field-docket.db")
+		path := filepath.Join(realTempDir(t), "field-docket.db")
 		writeFileAt(t, path, nil)
 		writeFileAt(t, path+"-wal", strandedWALBytes(t))
 		if err := syscall.Mkfifo(path+"-shm", 0o600); err != nil {
@@ -79,7 +79,7 @@ func TestStrandedWALSaysToMoveWhatItCannotCopy(t *testing.T) {
 	})
 
 	t.Run("a one-byte database beside a named pipe at the -wal", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "field-docket.db")
+		path := filepath.Join(realTempDir(t), "field-docket.db")
 		writeFileAt(t, path, []byte{0})
 		if err := syscall.Mkfifo(path+"-wal", 0o600); err != nil {
 			t.Skipf("mkfifo: %v", err)

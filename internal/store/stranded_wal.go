@@ -33,9 +33,10 @@ var ErrWALUnchecked = errors.New("the store's files could not be inspected")
 //     (os_unix.c, unixFileSize, a workaround for a filesystem that writes that
 //     byte itself). So a database of more than one byte is safe; an empty or
 //     one-byte one, or a missing one that something then creates empty, is not.
-//     The count is held in 32 bits, so past maxUnwrappedSize it can wrap to
-//     zero, depending on a page size this check does not read; such a
-//     database is refused as one it could not rule on.
+//     The count is held in 32 bits, so for a large enough file it can wrap to
+//     zero, depending on a page size this check does not read; a database
+//     whose count wraps at any page size SQLite allows is refused as one it
+//     could not rule on (pageCountCanWrap).
 //   - A -wal counts as present when stat, which follows links, finds a file
 //     that is non-empty or not a regular file (os_unix.c, unixAccess). An
 //     empty -wal, or a link to nothing, is left alone.
@@ -66,9 +67,19 @@ func StrandedWAL(path string) error {
 	return strandedWAL(path, os.Stat)
 }
 
-// maxUnwrappedSize is the largest database whose page count cannot wrap to
-// zero at any page size: 2^32 - 1 pages of SQLite's smallest page.
-const maxUnwrappedSize = (1<<32 - 1) * 512
+// pageCountCanWrap reports whether SQLite could count a database of size
+// bytes as having no pages. It rounds the size up to whole pages and keeps the
+// count in 32 bits (pager.c, pagerPagecount), and the page size, read from the
+// database's header, is a power of two from 512 to 65536 (btree.c,
+// sqlite3BtreeOpen). Testing each of those decides it from the size alone.
+func pageCountCanWrap(size int64) bool {
+	for page := int64(512); page <= 65536; page *= 2 {
+		if uint32(1+(size-1)/page) == 0 {
+			return true
+		}
+	}
+	return false
+}
 
 // strandedWAL is StrandedWAL with the stat call supplied, so a spec can change
 // the files between its two reads.
@@ -102,7 +113,7 @@ func strandedWAL(path string, stat func(string) (os.FileInfo, error)) error {
 	// Anything but a regular file of at most one byte has a page to SQLite,
 	// or is not a database at all, which the header check refuses in its own
 	// terms.
-	case info.Mode().IsRegular() && info.Size() > maxUnwrappedSize:
+	case info.Mode().IsRegular() && pageCountCanWrap(info.Size()):
 		return uncheckable(abs, fmt.Errorf("the database %s is large enough that SQLite's page count for it "+
 			"can wrap to zero, which reads as no pages", db))
 	case !info.Mode().IsRegular() || info.Size() > 1:
