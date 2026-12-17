@@ -100,7 +100,7 @@ func TestUnsafeStoreErrorDoesNotSuggestChmodOnASymlink(t *testing.T) {
 	}
 }
 
-func TestCheckPermissionsReportsLooseStoreFiles(t *testing.T) {
+func TestInspectPermissionsReportsLooseStoreFiles(t *testing.T) {
 	requirePOSIXModes(t)
 
 	cases := []struct {
@@ -204,11 +204,11 @@ func TestCheckPermissionsReportsLooseStoreFiles(t *testing.T) {
 	}
 }
 
-// TestCheckPermissionsReportsASymlinkedSidecar covers the case os.Stat cannot
+// TestInspectPermissionsReportsASymlinkedSidecar covers the case os.Stat cannot
 // see: a sidecar replaced by a link reports the *target's* mode, so a link
 // pointing at a 0600 file passes while the real -wal contents sit wherever the
 // link leads. SQLite treats this as hostile too — it opens -shm with O_NOFOLLOW.
-func TestCheckPermissionsReportsASymlinkedSidecar(t *testing.T) {
+func TestInspectPermissionsReportsASymlinkedSidecar(t *testing.T) {
 	requirePOSIXModes(t)
 
 	dir := realTempDir(t)
@@ -237,12 +237,12 @@ func TestCheckPermissionsReportsASymlinkedSidecar(t *testing.T) {
 	}
 }
 
-// TestCheckPermissionsAcceptsASoundStore is the accept-case, and it is load
+// TestInspectPermissionsAcceptsASoundStore is the accept-case, and it is load
 // bearing in the opposite direction from the refusal table above: it exists so
 // that a later tightening of the bar — ownership, the ancestor chain, the
 // directory — cannot start refusing stores that must keep working without
 // turning a test red first.
-func TestCheckPermissionsAcceptsASoundStore(t *testing.T) {
+func TestInspectPermissionsAcceptsASoundStore(t *testing.T) {
 	requirePOSIXModes(t)
 
 	t.Run("store the server created itself", func(t *testing.T) {

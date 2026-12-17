@@ -64,11 +64,11 @@ func TestOpeningThroughALinkKeepsTheSidecarsBesideItsTarget(t *testing.T) {
 	}
 }
 
-// TestCheckPermissionsInspectsTheFilesALinkedStorePathLeadsTo covers a store
+// TestInspectPermissionsInspectsTheFilesALinkedStorePathLeadsTo covers a store
 // path that is a symbolic link to the database. The files that hold the
 // docket are the ones beside the target, so those are what is judged, and the
 // findings name them, since they are the files the operator has to repair.
-func TestCheckPermissionsInspectsTheFilesALinkedStorePathLeadsTo(t *testing.T) {
+func TestInspectPermissionsInspectsTheFilesALinkedStorePathLeadsTo(t *testing.T) {
 	requirePOSIXModes(t)
 
 	cases := []struct {
@@ -155,11 +155,11 @@ func TestCheckPermissionsInspectsTheFilesALinkedStorePathLeadsTo(t *testing.T) {
 	})
 }
 
-// TestCheckPermissionsIgnoresFilesBesideALinkedStorePath is the accept-case to
+// TestInspectPermissionsIgnoresFilesBesideALinkedStorePath is the accept-case to
 // the spec above. SQLite never opens a sidecar beside the link, so a loose
 // file there says nothing about the docket's own files, and refusing on it
 // would refuse a store whose files are sound.
-func TestCheckPermissionsIgnoresFilesBesideALinkedStorePath(t *testing.T) {
+func TestInspectPermissionsIgnoresFilesBesideALinkedStorePath(t *testing.T) {
 	requirePOSIXModes(t)
 
 	dir := realTempDir(t)
@@ -178,12 +178,12 @@ func TestCheckPermissionsIgnoresFilesBesideALinkedStorePath(t *testing.T) {
 	}
 }
 
-// TestCheckPermissionsResolvesLinksAnywhereInTheStorePath covers links in a
+// TestInspectPermissionsResolvesLinksAnywhereInTheStorePath covers links in a
 // directory component, including a ".." after one, which the kernel resolves
 // from wherever the link points rather than lexically. Every component exists
 // here, which is the case in which the check and SQLite resolve alike; the
 // findings name the resolved files.
-func TestCheckPermissionsResolvesLinksAnywhereInTheStorePath(t *testing.T) {
+func TestInspectPermissionsResolvesLinksAnywhereInTheStorePath(t *testing.T) {
 	requirePOSIXModes(t)
 
 	cases := []struct {
@@ -230,12 +230,12 @@ func TestCheckPermissionsResolvesLinksAnywhereInTheStorePath(t *testing.T) {
 	}
 }
 
-// TestCheckPermissionsNamesFilesAbsolutelyForARelativeStorePath covers a store
+// TestInspectPermissionsNamesFilesAbsolutelyForARelativeStorePath covers a store
 // path given relative to the working directory, as a config or --store may.
 // The findings are read by an operator elsewhere, so they name files by
 // absolute path; and a relative name with nothing at it is a store not yet
 // made, not an error.
-func TestCheckPermissionsNamesFilesAbsolutelyForARelativeStorePath(t *testing.T) {
+func TestInspectPermissionsNamesFilesAbsolutelyForARelativeStorePath(t *testing.T) {
 	requirePOSIXModes(t)
 
 	t.Run("nothing at the path yet", func(t *testing.T) {
@@ -261,11 +261,11 @@ func TestCheckPermissionsNamesFilesAbsolutelyForARelativeStorePath(t *testing.T)
 	})
 }
 
-// TestCheckPermissionsPassesALinkLeadingNowhere is an accept-case: a link with
+// TestInspectPermissionsPassesALinkLeadingNowhere is an accept-case: a link with
 // nothing at its end has no files to judge. The store resolution refuses such
 // a path on its own account before anything opens it, so failing here as well
 // would add nothing but a second account of the same fault.
-func TestCheckPermissionsPassesALinkLeadingNowhere(t *testing.T) {
+func TestInspectPermissionsPassesALinkLeadingNowhere(t *testing.T) {
 	requirePOSIXModes(t)
 
 	dir := realTempDir(t)
