@@ -186,7 +186,7 @@ func TestCheckPermissionsReportsLooseStoreFiles(t *testing.T) {
 
 			want := tc.loosen(t, path)
 
-			issues, err := CheckPermissions(path)
+			issues, err := checkPermissions(path)
 			if err != nil {
 				t.Fatalf("check permissions: %v", err)
 			}
@@ -225,7 +225,7 @@ func TestCheckPermissionsReportsASymlinkedSidecar(t *testing.T) {
 		t.Fatalf("symlink sidecar: %v", err)
 	}
 
-	issues, err := CheckPermissions(path)
+	issues, err := checkPermissions(path)
 	if err != nil {
 		t.Fatalf("check permissions: %v", err)
 	}
@@ -249,7 +249,7 @@ func TestCheckPermissionsAcceptsASoundStore(t *testing.T) {
 		path := filepath.Join(realTempDir(t), "field-docket.db")
 		closedStoreAt(t, path)
 
-		issues, err := CheckPermissions(path)
+		issues, err := checkPermissions(path)
 		if err != nil {
 			t.Fatalf("check permissions: %v", err)
 		}
@@ -261,7 +261,7 @@ func TestCheckPermissionsAcceptsASoundStore(t *testing.T) {
 	t.Run("no store on disk yet", func(t *testing.T) {
 		path := filepath.Join(realTempDir(t), "field-docket.db")
 
-		issues, err := CheckPermissions(path)
+		issues, err := checkPermissions(path)
 		if err != nil {
 			t.Fatalf("check permissions on an absent store: %v", err)
 		}
@@ -282,7 +282,7 @@ func TestCheckPermissionsAcceptsASoundStore(t *testing.T) {
 		closedStoreAt(t, path)
 		chmod(t, dir, 0o755)
 
-		issues, err := CheckPermissions(path)
+		issues, err := checkPermissions(path)
 		if err != nil {
 			t.Fatalf("check permissions: %v", err)
 		}
@@ -290,4 +290,11 @@ func TestCheckPermissionsAcceptsASoundStore(t *testing.T) {
 			t.Errorf("reported %v for a directory the operator chose", issues)
 		}
 	})
+}
+
+// checkPermissions is InspectPermissions for a spec that asserts only on the
+// findings.
+func checkPermissions(path string) ([]PermissionIssue, error) {
+	_, issues, err := InspectPermissions(path)
+	return issues, err
 }

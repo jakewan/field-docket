@@ -310,9 +310,15 @@ func shellQuote(path string) string {
 	return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
 }
 
-// CheckPermissions reports the files of the store at path that are reachable
-// beyond their owner: the database itself and, when they exist, its -wal, -shm
-// and -journal sidecars.
+// InspectPermissions reports the files of the store at path that are
+// reachable beyond their owner: the database itself and, when they exist, its
+// -wal, -shm and -journal sidecars. It also names the database the path led
+// to when they were inspected, which the findings are beside: "" for a link
+// that leads nowhere and on Windows, where nothing is inspected, and the
+// path as given, made absolute, where no directory is there yet. A refusal that says where the
+// path leads takes it from here rather than resolving the path again, since a
+// link pointed elsewhere in between would have it name one file and list
+// another's findings.
 //
 // Those are the files beside the database the path resolves to, through any
 // symbolic links, because SQLite resolves the path before it names its
@@ -350,17 +356,6 @@ func shellQuote(path string) string {
 // the platform — it is what keeps `go install` on Windows from producing a tool
 // that refuses every store on a fresh run. The confidentiality boundary this
 // package rests on does not exist there; the README says so under "Platforms".
-func CheckPermissions(path string) ([]PermissionIssue, error) {
-	_, issues, err := InspectPermissions(path)
-	return issues, err
-}
-
-// InspectPermissions is CheckPermissions, also naming the database the store
-// path led to when its files were inspected, which the findings are beside,
-// or "" where none was inspected. A refusal that says where the path leads
-// takes it from here rather than resolving the path again, since a link
-// pointed elsewhere in between would have it name one file and list
-// another's findings.
 func InspectPermissions(path string) (database string, issues []PermissionIssue, err error) {
 	if runtime.GOOS == "windows" {
 		return "", nil, nil

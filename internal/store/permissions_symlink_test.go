@@ -10,11 +10,11 @@ import (
 	"testing"
 )
 
-// reportedPaths runs CheckPermissions on path and returns the paths it named,
+// reportedPaths runs the permission check on path and returns the paths it named,
 // sorted, failing the spec on an error.
 func reportedPaths(t *testing.T, path string) ([]string, []PermissionIssue) {
 	t.Helper()
-	issues, err := CheckPermissions(path)
+	issues, err := checkPermissions(path)
 	if err != nil {
 		t.Fatalf("check permissions on %s: %v", path, err)
 	}
@@ -272,7 +272,7 @@ func TestCheckPermissionsPassesALinkLeadingNowhere(t *testing.T) {
 	link := filepath.Join(dir, "field-docket.db")
 	symlink(t, filepath.Join(dir, "nowhere.db"), link)
 
-	issues, err := CheckPermissions(link)
+	issues, err := checkPermissions(link)
 	if err != nil {
 		t.Fatalf("check permissions: %v", err)
 	}
