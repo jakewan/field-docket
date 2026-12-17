@@ -13,6 +13,9 @@ import (
 // owner. Symlink distinguishes the two ways that happens, because the remedy
 // differs: a loose mode is repaired with chmod, a replaced sidecar is not.
 type PermissionIssue struct {
+	// Path is the file's absolute path, through any links at the store path:
+	// the file SQLite uses and the operator repairs, which for a store path
+	// that is a link is not the one the operator named.
 	Path string
 
 	// Mode holds the file's permission bits, and is zero when Symlink is set —
@@ -217,8 +220,18 @@ func shellQuote(path string) string {
 }
 
 // CheckPermissions reports the files of the store at path that are reachable
-// beyond their owner: the database itself and, when they exist, its -wal and
-// -shm sidecars.
+// beyond their owner: the database itself and, when they exist, its -wal, -shm
+// and -journal sidecars.
+//
+// Those are the files beside the database the path resolves to, through any
+// symbolic links, because SQLite resolves the path before it names its
+// sidecars; the findings name them by that resolved absolute path, since they
+// are the files the operator repairs. Files beside a link at the store path
+// are not inspected: SQLite never opens them, so a loose one there does not
+// refuse a store whose own files are sound, though it may hint that something
+// outside this program has been at work nearby. A link that leads nowhere has
+// no files to judge and reports nothing; the caller refuses that path on its
+// own account before anything opens it.
 //
 // An error comes back with the findings made before it, so a caller that can
 // act without the rest still reports what was found.
@@ -249,20 +262,33 @@ func CheckPermissions(path string) ([]PermissionIssue, error) {
 		return nil, nil
 	}
 
+	db, err := ResolvePath(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("inspecting %s: %w", path, err)
+	}
+
 	// -journal belongs here even though this server never produces one: it runs
 	// in WAL mode, but the premise of the check is that something else touched
 	// the files, and an out-of-band sqlite3 session in the default rollback mode
 	// leaves a -journal holding page images of the store's contents. Keep the
 	// database first — the sidecar branch below is keyed on position.
 	issues := make([]PermissionIssue, 0, 4)
-	for i, p := range []string{path, path + "-wal", path + "-shm", path + "-journal"} {
+	for i, p := range []string{db, db + "-wal", db + "-shm", db + "-journal"} {
 		// Lstat, not Stat, for the sidecars: a sidecar replaced by a link
 		// reports its target's mode, so following the link would clear a store
 		// whose -wal contents live wherever the link leads. SQLite guards the
-		// same case, opening -shm with O_NOFOLLOW. The database itself is
-		// followed, since pointing it at another path is an operator's choice.
-		isSidecar := i > 0
-		info, err := os.Lstat(p)
+		// same case, opening -shm with O_NOFOLLOW. The database was resolved
+		// through its links above, since pointing the store path at another
+		// file is an operator's choice; Stat still follows one, which is
+		// there only if the path was relinked since.
+		stat := os.Lstat
+		if i == 0 {
+			stat = os.Stat
+		}
+		info, err := stat(p)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				continue
@@ -271,19 +297,9 @@ func CheckPermissions(path string) ([]PermissionIssue, error) {
 		}
 
 		if info.Mode()&os.ModeSymlink != 0 {
-			if isSidecar {
-				issues = append(issues, PermissionIssue{Path: p, Symlink: true})
-				continue
-			}
-			info, err = os.Stat(p)
-			if err != nil {
-				if errors.Is(err, os.ErrNotExist) {
-					continue
-				}
-				return issues, fmt.Errorf("inspecting %s: %w", p, err)
-			}
+			issues = append(issues, PermissionIssue{Path: p, Symlink: true})
+			continue
 		}
-
 		if perm := info.Mode().Perm(); perm&0o077 != 0 {
 			issues = append(issues, PermissionIssue{Path: p, Mode: perm})
 		}

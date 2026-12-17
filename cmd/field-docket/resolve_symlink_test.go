@@ -1,0 +1,175 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/jakewan/field-docket/internal/store"
+)
+
+// resolvedTempDir is t.TempDir with its links resolved, so a spec can compare
+// against the paths the permission check reports where the temporary
+// directory is itself reached through a link.
+func resolvedTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("resolve temp dir: %v", err)
+	}
+	return dir
+}
+
+// loosenedLinkedStore sets up a store another session holds open at a target,
+// reached through a link at the store path, with the target's -wal readable
+// by others. It returns the link and the target.
+func loosenedLinkedStore(t *testing.T) (link, target string) {
+	t.Helper()
+	dir := resolvedTempDir(t)
+	target = filepath.Join(dir, "real.db")
+	holdStoreOpen(t, target)
+	if err := os.Chmod(target+"-wal", 0o644); err != nil {
+		t.Fatalf("chmod -wal: %v", err)
+	}
+	link = filepath.Join(dir, "field-docket.db")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	return link, target
+}
+
+// TestResolveStoreRefusesALinkedStoreByTheFilesItLeadsTo covers the refusal an
+// operator reads for a store path that is a symbolic link. The repair has to
+// land on the files SQLite uses, beside the target; the snapshot and the
+// exemption take the store path as the operator gave it, since that is what
+// both are matched by; and the message says where that path leads, so the
+// operator can tell why the files it names are not the ones they typed.
+func TestResolveStoreRefusesALinkedStoreByTheFilesItLeadsTo(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file mode bits are synthesised on Windows")
+	}
+	isolate(t)
+	link, target := loosenedLinkedStore(t)
+
+	resolved, err := resolveStore(context.Background(), storeFlags{store: link})
+	if err != nil {
+		t.Fatalf("resolve store: %v", err)
+	}
+	if resolved.unusable == nil {
+		t.Fatal("served a store whose -wal is readable by others")
+	}
+	msg := resolved.unusable.Error()
+
+	for _, want := range []struct{ fragment, why string }{
+		{"chmod 0600 " + target + "-wal", "repairs the -wal SQLite uses, beside the target"},
+		{"field-docket snapshot --store " + link + " <destination>", "snapshots by the store path as given"},
+		{"list " + link + " under allow_unsafe_permissions", "names the path the exemption is matched by"},
+		{"the store path leads to " + target, "says where the store path leads"},
+		{"copy " + target + " and any", "names the files to copy, not the link"},
+	} {
+		if !strings.Contains(msg, want.fragment) {
+			t.Errorf("refusal %s (want %q); it read:\n%s", want.why, want.fragment, msg)
+		}
+	}
+	if strings.Contains(msg, link+"-wal") {
+		t.Errorf("refusal names a -wal beside the link, which SQLite never opens:\n%s", msg)
+	}
+}
+
+// TestResolveStoreSaysNothingOfWhereAnUnlinkedStorePathLeads guards the other
+// side: for a store path that is the file itself, the refusal reads as it
+// always has.
+func TestResolveStoreSaysNothingOfWhereAnUnlinkedStorePathLeads(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file mode bits are synthesised on Windows")
+	}
+	isolate(t)
+	path := filepath.Join(resolvedTempDir(t), "field-docket.db")
+	seedStore(t, path)
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatalf("chmod store: %v", err)
+	}
+
+	resolved, err := resolveStore(context.Background(), storeFlags{store: path})
+	if err != nil {
+		t.Fatalf("resolve store: %v", err)
+	}
+	if resolved.unusable == nil {
+		t.Fatal("served a store readable by others")
+	}
+	msg := resolved.unusable.Error()
+	if strings.Contains(msg, "leads to") {
+		t.Errorf("refusal says where a store path leads that is no link:\n%s", msg)
+	}
+	if !strings.Contains(msg, "copy the database and any -wal/-shm files beside it") {
+		t.Errorf("copy advice changed for an unlinked store:\n%s", msg)
+	}
+}
+
+// TestResolveStoreExemptsALinkedStoreByThePathItsRefusalNames is the round
+// trip the exemption exists for: an operator lists exactly the path the
+// refusal tells them to, and the store is served. The refusal names resolved
+// files elsewhere, so this is what keeps the escape hatch working for a store
+// reached through a link.
+func TestResolveStoreExemptsALinkedStoreByThePathItsRefusalNames(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file mode bits are synthesised on Windows")
+	}
+	isolate(t)
+	link, _ := loosenedLinkedStore(t)
+
+	refused, err := resolveStore(context.Background(), storeFlags{store: link})
+	if err != nil {
+		t.Fatalf("resolve store: %v", err)
+	}
+	if refused.unusable == nil {
+		t.Fatal("served a store whose -wal is readable by others")
+	}
+	msg := refused.unusable.Error()
+	_, after, found := strings.Cut(msg, "list ")
+	listed, _, ok := strings.Cut(after, " under allow_unsafe_permissions")
+	if !found || !ok {
+		t.Fatalf("refusal names no path to list for the exemption:\n%s", msg)
+	}
+
+	configPath := writeConfigFor(t, link, "allow_unsafe_permissions:\n  - "+listed+"\n")
+	exempted, err := resolveStore(context.Background(), storeFlags{config: configPath})
+	if err != nil {
+		t.Fatalf("resolve exempted store: %v", err)
+	}
+	if exempted.unusable != nil {
+		t.Errorf("listing %q, the path the refusal named, did not exempt the store: %v", listed, exempted.unusable)
+	}
+}
+
+// TestResolveStoreGivesOneAccountOfALinkLeadingNowhere covers a store path
+// that is a link with nothing at its end. That is refused because its files
+// cannot be inspected; the permission check has no files to judge there
+// either, and saying so as well would repeat the same fault in other words.
+func TestResolveStoreGivesOneAccountOfALinkLeadingNowhere(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs symbolic links")
+	}
+	isolate(t)
+	dir := t.TempDir()
+	link := filepath.Join(dir, "field-docket.db")
+	if err := os.Symlink(filepath.Join(dir, "nowhere.db"), link); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	resolved, err := resolveStore(context.Background(), storeFlags{store: link})
+	if err != nil {
+		t.Fatalf("resolve store: %v", err)
+	}
+	refusal := resolved.refusal()
+	if !errors.Is(refusal, store.ErrWALUnchecked) {
+		t.Fatalf("refusal = %v, want the uncheckable-files refusal", refusal)
+	}
+	if strings.Contains(refusal.Error(), "could not all be checked") {
+		t.Errorf("refusal repeats the fault as a permission-check failure:\n%s", refusal)
+	}
+}

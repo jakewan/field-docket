@@ -177,7 +177,7 @@ func TestCheckPermissionsReportsLooseStoreFiles(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "field-docket.db")
+			path := filepath.Join(realTempDir(t), "field-docket.db")
 			if tc.heldOpen {
 				openStoreAt(t, path)
 			} else {
@@ -211,7 +211,7 @@ func TestCheckPermissionsReportsLooseStoreFiles(t *testing.T) {
 func TestCheckPermissionsReportsASymlinkedSidecar(t *testing.T) {
 	requirePOSIXModes(t)
 
-	dir := t.TempDir()
+	dir := realTempDir(t)
 	path := filepath.Join(dir, "field-docket.db")
 	closedStoreAt(t, path)
 
@@ -246,7 +246,7 @@ func TestCheckPermissionsAcceptsASoundStore(t *testing.T) {
 	requirePOSIXModes(t)
 
 	t.Run("store the server created itself", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "field-docket.db")
+		path := filepath.Join(realTempDir(t), "field-docket.db")
 		closedStoreAt(t, path)
 
 		issues, err := CheckPermissions(path)
@@ -259,7 +259,7 @@ func TestCheckPermissionsAcceptsASoundStore(t *testing.T) {
 	})
 
 	t.Run("no store on disk yet", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "field-docket.db")
+		path := filepath.Join(realTempDir(t), "field-docket.db")
 
 		issues, err := CheckPermissions(path)
 		if err != nil {
@@ -274,7 +274,7 @@ func TestCheckPermissionsAcceptsASoundStore(t *testing.T) {
 		// The operator may site the store anywhere, including a directory they
 		// did not create for it — a 0755 home directory is the ordinary case.
 		// The file's own mode is the boundary, so this must pass.
-		dir := filepath.Join(t.TempDir(), "sited")
+		dir := filepath.Join(realTempDir(t), "sited")
 		if err := os.Mkdir(dir, 0o755); err != nil {
 			t.Fatalf("create directory: %v", err)
 		}

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 )
 
@@ -131,53 +130,6 @@ func strandedWAL(path string, stat func(string) (os.FileInfo, error)) error {
 		size = info.Size()
 	}
 	return strandedError(db, missing, size, walPath, wal, link)
-}
-
-// absolutePath makes path absolute so a refusal names files an operator
-// elsewhere can find. The working directory is prefixed rather than
-// filepath.Abs used, which would clean "a/.." lexically before the links are
-// resolved, when the kernel resolves ".." from wherever a link "a" points.
-func absolutePath(path string) (string, error) {
-	if filepath.IsAbs(path) {
-		return path, nil
-	}
-	wd, err := os.Getwd()
-	if err != nil {
-		return "", err
-	}
-	return wd + string(filepath.Separator) + path, nil
-}
-
-// resolveDatabasePath names the database SQLite would open for path, through
-// any symbolic links. Where nothing is at path, the directory is resolved
-// instead, since the -wal SQLite would find is beside the file it would create
-// there; where the directory is missing too, there is nothing to find. A link
-// that leads nowhere is an error, and so refused.
-func resolveDatabasePath(path string) (string, error) {
-	_, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		// Split at the last separator rather than with filepath.Dir, which
-		// cleans "a/.." away before EvalSymlinks can follow the link "a".
-		i := strings.LastIndex(path, string(filepath.Separator))
-		dir, base := path[:i], path[i+1:]
-		// A file at the root leaves only the volume name: "" here, "C:" on
-		// Windows, which would name the working directory, not the root.
-		if dir == filepath.VolumeName(path) {
-			dir += string(filepath.Separator)
-		}
-		resolved, derr := filepath.EvalSymlinks(dir)
-		if errors.Is(derr, os.ErrNotExist) {
-			return path, nil
-		}
-		if derr != nil {
-			return "", derr
-		}
-		return filepath.Join(resolved, base), nil
-	}
-	if err != nil {
-		return "", err
-	}
-	return filepath.EvalSymlinks(path)
 }
 
 // uncheckable refuses a path whose files could not be inspected.
