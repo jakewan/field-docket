@@ -412,12 +412,6 @@ func createStoreFile(path string) (created bool, err error) {
 	if merr := os.MkdirAll(dir, 0o700); merr != nil {
 		return false, fmt.Errorf("creating store directory: %w", merr)
 	}
-	// Checked again just before the file it protects is created, which
-	// narrows the time in which something outside field-docket could leave a
-	// -wal where the path leads after the first check passed.
-	if serr := StrandedWAL(path); serr != nil {
-		return false, serr
-	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	switch {
 	case err == nil:
