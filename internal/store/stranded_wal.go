@@ -110,12 +110,12 @@ func strandedWAL(path string, stat func(string) (os.FileInfo, error)) error {
 	case missing:
 	case err != nil:
 		return uncheckable(abs, err)
-	// Anything but a regular file of at most one byte has a page to SQLite,
-	// or is not a database at all, which the header check refuses in its own
-	// terms.
 	case info.Mode().IsRegular() && pageCountCanWrap(info.Size()):
 		return uncheckable(abs, fmt.Errorf("the database %s is large enough that SQLite's page count for it "+
 			"can wrap to zero, which reads as no pages", db))
+	// Any other regular file of more than one byte has a page to SQLite.
+	// Anything not a regular file is not a database at all, which the header
+	// check refuses in its own terms.
 	case !info.Mode().IsRegular() || info.Size() > 1:
 		return nil
 	}
