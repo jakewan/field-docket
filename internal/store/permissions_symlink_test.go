@@ -351,6 +351,11 @@ func TestUnsafeStoreErrorSaysASnapshotWaitsOnALinkedSidecar(t *testing.T) {
 			if got := strings.Contains(msg, "also works"); got == tc.blocks {
 				t.Errorf("offers the snapshot as working = %v with %v; it read:\n%s", got, tc.issues, msg)
 			}
+			for _, absolute := range []string{"will work until", "will not work", "will not serve"} {
+				if strings.Contains(msg, absolute) {
+					t.Errorf("says a remedy %q, which an empty linked -journal leaves working:\n%s", absolute, msg)
+				}
+			}
 			if got := strings.Contains(msg, "cannot be relied on to open"); got != tc.blocks {
 				t.Errorf("says the snapshot waits on the link = %v, want %v; it read:\n%s", got, tc.blocks, msg)
 			}
@@ -365,6 +370,9 @@ func TestUnsafeStoreErrorSaysASnapshotWaitsOnALinkedSidecar(t *testing.T) {
 			msg := UnsafeStoreError(UnsafeStore{Path: path, Header: header, Issues: issues}).Error()
 			if !strings.Contains(msg, "cannot be relied on to open") {
 				t.Errorf("offers the exemption as working with a linked -shm; it read:\n%s", msg)
+			}
+			if strings.Contains(msg, "will not serve") {
+				t.Errorf("says the exemption will not serve it, which an empty linked -journal leaves working:\n%s", msg)
 			}
 		})
 	}

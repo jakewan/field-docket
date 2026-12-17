@@ -183,12 +183,12 @@ func UnsafeStoreError(u UnsafeStore) error {
 	switch {
 	case blocksOpen(u.Issues) && !listable(u.Path):
 		fmt.Fprintf(&b, ". SQLite cannot be relied on to open a docket while a sidecar is a symbolic link, so "+
-			"`field-docket snapshot --store %s <destination>` will not work until each link named above is "+
-			"replaced. %s", shellQuote(u.Path), unlistable)
+			"`field-docket snapshot --store %s <destination>` cannot be relied on until each link named above "+
+			"is replaced. %s", shellQuote(u.Path), unlistable)
 	case blocksOpen(u.Issues):
 		fmt.Fprintf(&b, ". SQLite cannot be relied on to open a docket while a sidecar is a symbolic link, so neither "+
 			"`field-docket snapshot --store %s <destination>` nor listing %s under allow_unsafe_permissions "+
-			"will work until each link named above is replaced.", shellQuote(u.Path), configEntry(u.Path))
+			"can be relied on until each link named above is replaced.", shellQuote(u.Path), configEntry(u.Path))
 	case !listable(u.Path):
 		fmt.Fprintf(&b, "; `field-docket snapshot --store %s <destination>` also works, "+
 			"but it opens the docket to do so. %s", shellQuote(u.Path), unlistable)
@@ -236,7 +236,7 @@ func exemptNotYetAStore(path string, issues []PermissionIssue) string {
 	}
 	if blocksOpen(issues) {
 		return "SQLite cannot be relied on to open a store while a sidecar is a symbolic link, so listing " + configEntry(path) +
-			" under allow_unsafe_permissions will not serve it until each link named above is replaced."
+			" under allow_unsafe_permissions cannot be relied on to serve it until each link named above is replaced."
 	}
 	return "To serve a store at this path with these permissions, list " + configEntry(path) + " under " +
 		"allow_unsafe_permissions in the config file."
