@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -393,6 +394,49 @@ func TestResolveStoreExemptsOnlyTheDocketAParentTraversalReaches(t *testing.T) {
 			}
 			if served := target.unusable == nil; served != tc.served {
 				t.Errorf("listing %s: served = %v, want %v (refusal: %v)", tc.entry, served, tc.served, target.unusable)
+			}
+		})
+	}
+}
+
+// TestSnapshotWarningSaysWhereALinkedStorePathLeads covers the warning snapshot
+// gives for a docket with loose modes. Through a link, the files that are
+// loose are beside the file the link leads to, not beside the link, so the
+// warning names both, as the served refusal does; for a store path that is
+// not a link it names the path alone.
+func TestSnapshotWarningSaysWhereALinkedStorePathLeads(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs symbolic links")
+	}
+	for _, linked := range []bool{true, false} {
+		t.Run(fmt.Sprintf("linked=%v", linked), func(t *testing.T) {
+			dir := resolvedTempDir(t)
+			isolate(t)
+			target := filepath.Join(dir, "real", "field-docket.db")
+			if err := os.Mkdir(filepath.Dir(target), 0o700); err != nil {
+				t.Fatalf("mkdir: %v", err)
+			}
+			seedStore(t, target)
+			if err := os.Chmod(target, 0o644); err != nil {
+				t.Fatalf("chmod: %v", err)
+			}
+			source := target
+			if linked {
+				source = filepath.Join(dir, "link.db")
+				if err := os.Symlink(target, source); err != nil {
+					t.Fatalf("symlink: %v", err)
+				}
+			}
+			logged := captureLog(t)
+			if err := runSnapshot(context.Background(), []string{"--store", source, filepath.Join(dir, "out.db")}); err != nil {
+				t.Fatalf("snapshot: %v", err)
+			}
+			got := logged.String()
+			if !strings.Contains(got, source) {
+				t.Errorf("the warning does not name the store path %s:\n%s", source, got)
+			}
+			if says := strings.Contains(got, "leads to "+target); says != linked {
+				t.Errorf("says the path leads to %s = %v, want %v:\n%s", target, says, linked, got)
 			}
 		})
 	}

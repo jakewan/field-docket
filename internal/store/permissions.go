@@ -168,7 +168,7 @@ func UnsafeStoreError(u UnsafeStore) error {
 	// issues above name resolved files; an entry copied from those would never
 	// match a store reached through a link.
 	database := "the database"
-	if leadsElsewhere(u.Path, u.Resolved) && intact(u.Resolved) {
+	if LeadsElsewhere(u.Path, u.Resolved) && intact(u.Resolved) {
 		database = u.Resolved
 	}
 	//
@@ -274,19 +274,19 @@ func configEntry(path string) string {
 // typed, and the copy they make by the name they know takes the link's target
 // but none of the sidecars beside it.
 func PathBridge(path, resolved string) string {
-	if !leadsElsewhere(path, resolved) {
+	if !LeadsElsewhere(path, resolved) {
 		return ""
 	}
 	return " The store path leads to " + resolved + " and these are its files."
 }
 
-// leadsElsewhere reports whether the store path names its files through a
-// link, so the files the issues name are not beside the path as written.
+// LeadsElsewhere reports whether the store path names its files through a
+// link, so the files SQLite uses for it are not beside the path as written.
 // Compared after cleaning, since "a/./b" names the same file with no link
 // involved — but only where the path has no "..", which the kernel takes from
 // wherever a link before it leads: "alias/../x.db" can clean to the resolved
 // file while its sidecars, spelled that way, are beside another one.
-func leadsElsewhere(path, resolved string) bool {
+func LeadsElsewhere(path, resolved string) bool {
 	if resolved == "" {
 		return false
 	}

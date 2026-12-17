@@ -577,13 +577,19 @@ func runSnapshot(ctx context.Context, args []string) error {
 	// well be a docket, but not the record and the copy that only an open that
 	// succeeded shows; the open's own error, returned after it, says why.
 	if target.unusable != nil {
+		// Through a link the loose files are beside the file it leads to, so
+		// the warning names that file too, as the served refusal does.
+		subject := target.path
+		if store.LeadsElsewhere(target.path, target.resolved) {
+			subject = fmt.Sprintf("%s, which leads to %s,", target.path, target.resolved)
+		}
 		if err != nil {
 			log.Printf("field-docket snapshot: %s is reachable by more than its owner, and it could not be opened; "+
-				"no copy was taken", target.path)
+				"no copy was taken", subject)
 		} else {
 			log.Printf("field-docket snapshot: %s is reachable by more than its owner, "+
 				"so the record it holds may have been modified; this copy is consistent but not untouched: taking it opens the docket",
-				target.path)
+				subject)
 		}
 	}
 	if err != nil {
