@@ -309,3 +309,33 @@ func TestResolveStoreExemptsAStoreWhosePathYAMLWouldMisread(t *testing.T) {
 		})
 	}
 }
+
+// TestSnapshotFailsThroughALinkedSidecar pins what the refusal's advice rests
+// on: SQLite opens its sidecars without following links, and so fails to open
+// a docket whose -wal or -shm is a symbolic link, or whose -journal is one
+// leading to anything at all, since it then takes that journal as one to roll
+// back. If this changes, the refusal is withholding a snapshot and an
+// exemption that would work.
+func TestSnapshotFailsThroughALinkedSidecar(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs symbolic links")
+	}
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		t.Run(suffix, func(t *testing.T) {
+			isolate(t)
+			dir := t.TempDir()
+			src := filepath.Join(dir, "field-docket.db")
+			seedStore(t, src)
+			elsewhere := filepath.Join(dir, "elsewhere")
+			if err := os.WriteFile(elsewhere, []byte("anything at all"), 0o600); err != nil {
+				t.Fatalf("write link target: %v", err)
+			}
+			if err := os.Symlink(elsewhere, src+suffix); err != nil {
+				t.Fatalf("symlink: %v", err)
+			}
+			if err := runSnapshot(context.Background(), []string{"--store", src, filepath.Join(dir, "out.db")}); err == nil {
+				t.Errorf("snapshot succeeded through a linked %s", suffix)
+			}
+		})
+	}
+}

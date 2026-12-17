@@ -170,13 +170,15 @@ func UnsafeStoreError(u UnsafeStore) error {
 	}
 	//
 	// Both the snapshot and the exemption go through SQLite's open, which
-	// fails while a -wal or -shm is a symbolic link (it opens -shm with
-	// O_NOFOLLOW; a linked -wal is refused as well, measured on the driver
-	// this module pins), so neither is offered as working then. A linked
-	// -journal does not stop the open.
+	// opens its sidecars with O_NOFOLLOW (unixOpen, and the -shm open), so
+	// neither is offered as working while one is a symbolic link. A linked
+	// -journal stops the open too unless what it leads to is empty, since
+	// SQLite takes a journal it cannot open as one to roll back
+	// (hasHotJournal). TestSnapshotFailsThroughALinkedSidecar pins this; were
+	// it to change, the refusal would only be withholding remedies that work.
 	fmt.Fprintf(&b, "To copy the docket before touching it, copy %s and any -wal/-shm/-journal files beside it", database)
 	if blocksOpen(u.Issues) {
-		fmt.Fprintf(&b, ". SQLite will not open a docket whose -wal or -shm is a symbolic link, so neither "+
+		fmt.Fprintf(&b, ". SQLite cannot be relied on to open a docket while a sidecar is a symbolic link, so neither "+
 			"`field-docket snapshot --store %s <destination>` nor listing %s under allow_unsafe_permissions "+
 			"will work until each link named above is replaced.", shellQuote(u.Path), configEntry(u.Path))
 		return errors.New(b.String())
@@ -199,11 +201,11 @@ const (
 // exemptNotYetAStore offers the exemption where no docket is at the path yet,
 // so there is no record whose integrity the exemption would be vouching for.
 //
-// Serving such a store still goes through SQLite's open, so where a -wal or
-// -shm is a symbolic link the exemption is not offered as working.
+// Serving such a store still goes through SQLite's open, so where a sidecar
+// is a symbolic link the exemption is not offered as working.
 func exemptNotYetAStore(path string, issues []PermissionIssue) string {
 	if blocksOpen(issues) {
-		return "SQLite will not open a store whose -wal or -shm is a symbolic link, so listing " + configEntry(path) +
+		return "SQLite cannot be relied on to open a store while a sidecar is a symbolic link, so listing " + configEntry(path) +
 			" under allow_unsafe_permissions will not serve it until each link named above is replaced."
 	}
 	return "To serve a store at this path with these permissions, list " + configEntry(path) + " under " +
@@ -253,15 +255,10 @@ func leadsElsewhere(path, resolved string) bool {
 	return path != resolved
 }
 
-// blocksOpen reports whether a -wal or -shm among issues has been replaced by
-// a symbolic link. Only a sidecar is ever reported as one.
+// blocksOpen reports whether a sidecar among issues has been replaced by a
+// symbolic link. Only a sidecar is ever reported as one.
 func blocksOpen(issues []PermissionIssue) bool {
-	for _, issue := range issues {
-		if issue.Symlink && (strings.HasSuffix(issue.Path, "-wal") || strings.HasSuffix(issue.Path, "-shm")) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(issues, func(issue PermissionIssue) bool { return issue.Symlink })
 }
 
 // DescribeIssues renders issues for an operator-facing message, one clause

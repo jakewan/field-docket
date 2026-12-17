@@ -329,10 +329,10 @@ func TestUnsafeStoreErrorSaysWhereALinkedStorePathLeads(t *testing.T) {
 }
 
 // TestUnsafeStoreErrorSaysASnapshotWaitsOnALinkedSidecar covers the snapshot
-// advice where a -wal or -shm has been replaced by a symbolic link. SQLite
-// will not open the docket then, so offering the snapshot as working would
-// send the operator to a command that fails with no reason they can act on.
-// A linked -journal does not stop the open, so the advice stands for it.
+// advice where a sidecar has been replaced by a symbolic link. SQLite cannot
+// be relied on to open the docket then, so offering the snapshot as working
+// would send the operator to a command that fails with no reason they can act
+// on.
 func TestUnsafeStoreErrorSaysASnapshotWaitsOnALinkedSidecar(t *testing.T) {
 	const path = "/state/field-docket.db"
 	cases := []struct {
@@ -342,7 +342,7 @@ func TestUnsafeStoreErrorSaysASnapshotWaitsOnALinkedSidecar(t *testing.T) {
 	}{
 		{name: "linked -wal", issues: []PermissionIssue{{Path: path + "-wal", Symlink: true}}, blocks: true},
 		{name: "linked -shm", issues: []PermissionIssue{{Path: path + "-shm", Symlink: true}}, blocks: true},
-		{name: "linked -journal", issues: []PermissionIssue{{Path: path + "-journal", Symlink: true}}, blocks: false},
+		{name: "linked -journal", issues: []PermissionIssue{{Path: path + "-journal", Symlink: true}}, blocks: true},
 		{name: "loose -wal", issues: []PermissionIssue{{Path: path + "-wal", Mode: 0o644}}, blocks: false},
 	}
 	for _, tc := range cases {
@@ -351,7 +351,7 @@ func TestUnsafeStoreErrorSaysASnapshotWaitsOnALinkedSidecar(t *testing.T) {
 			if got := strings.Contains(msg, "also works"); got == tc.blocks {
 				t.Errorf("offers the snapshot as working = %v with %v; it read:\n%s", got, tc.issues, msg)
 			}
-			if got := strings.Contains(msg, "will not open"); got != tc.blocks {
+			if got := strings.Contains(msg, "cannot be relied on to open"); got != tc.blocks {
 				t.Errorf("says the snapshot waits on the link = %v, want %v; it read:\n%s", got, tc.blocks, msg)
 			}
 		})
@@ -363,7 +363,7 @@ func TestUnsafeStoreErrorSaysASnapshotWaitsOnALinkedSidecar(t *testing.T) {
 		t.Run("exemption where "+header.String(), func(t *testing.T) {
 			issues := []PermissionIssue{{Path: path + "-shm", Symlink: true}}
 			msg := UnsafeStoreError(UnsafeStore{Path: path, Header: header, Issues: issues}).Error()
-			if !strings.Contains(msg, "will not open") {
+			if !strings.Contains(msg, "cannot be relied on to open") {
 				t.Errorf("offers the exemption as working with a linked -shm; it read:\n%s", msg)
 			}
 		})
