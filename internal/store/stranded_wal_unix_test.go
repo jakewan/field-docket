@@ -3,7 +3,9 @@
 package store
 
 import (
+	"errors"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -21,5 +23,21 @@ func TestStrandedWALLeavesANonRegularDatabaseToTheHeaderCheck(t *testing.T) {
 
 	if err := StrandedWAL(path); err != nil {
 		t.Fatalf("StrandedWAL = %v, want nil, leaving the pipe to the header check", err)
+	}
+}
+
+// TestStrandedWALRefusesANonRegularWAL covers a named pipe where the -wal goes,
+// beside an empty database. It reports a size of zero, but SQLite counts any
+// file that is not regular as a -wal to delete, so it is no empty -wal.
+func TestStrandedWALRefusesANonRegularWAL(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "field-docket.db")
+	writeFileAt(t, path, nil)
+	if err := syscall.Mkfifo(path+"-wal", 0o600); err != nil {
+		t.Skipf("mkfifo: %v", err)
+	}
+
+	err := StrandedWAL(path)
+	if !errors.Is(err, ErrStrandedWAL) || !strings.Contains(err.Error(), "a named pipe") {
+		t.Fatalf("StrandedWAL = %v, want a refusal naming the pipe", err)
 	}
 }
