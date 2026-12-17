@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/goccy/go-yaml"
 )
@@ -179,15 +180,23 @@ func UnsafeStoreError(u UnsafeStore) error {
 	// (hasHotJournal). TestSnapshotFailsThroughALinkedSidecar pins this; were
 	// it to change, the refusal would only be withholding remedies that work.
 	fmt.Fprintf(&b, "To copy the docket before touching it, copy %s and any -wal/-shm/-journal files beside it", database)
-	if blocksOpen(u.Issues) {
+	switch {
+	case blocksOpen(u.Issues) && !listable(u.Path):
+		fmt.Fprintf(&b, ". SQLite cannot be relied on to open a docket while a sidecar is a symbolic link, so "+
+			"`field-docket snapshot --store %s <destination>` will not work until each link named above is "+
+			"replaced. %s", shellQuote(u.Path), unlistable)
+	case blocksOpen(u.Issues):
 		fmt.Fprintf(&b, ". SQLite cannot be relied on to open a docket while a sidecar is a symbolic link, so neither "+
 			"`field-docket snapshot --store %s <destination>` nor listing %s under allow_unsafe_permissions "+
 			"will work until each link named above is replaced.", shellQuote(u.Path), configEntry(u.Path))
-		return errors.New(b.String())
+	case !listable(u.Path):
+		fmt.Fprintf(&b, "; `field-docket snapshot --store %s <destination>` also works, "+
+			"but it opens the docket to do so. %s", shellQuote(u.Path), unlistable)
+	default:
+		fmt.Fprintf(&b, "; `field-docket snapshot --store %s <destination>` also works, "+
+			"but it opens the docket to do so. To keep using this docket as it is, list %s under "+
+			"allow_unsafe_permissions in the config file.", shellQuote(u.Path), configEntry(u.Path))
 	}
-	fmt.Fprintf(&b, "; `field-docket snapshot --store %s <destination>` also works, "+
-		"but it opens the docket to do so. To keep using this docket as it is, list %s under "+
-		"allow_unsafe_permissions in the config file.", shellQuote(u.Path), configEntry(u.Path))
 
 	return errors.New(b.String())
 }
@@ -200,12 +209,31 @@ const (
 	repairLeadIfADocket = " If it is a docket, repair its permissions and start again with:"
 )
 
+// listable reports whether path can be listed under allow_unsafe_permissions
+// at all. A POSIX file name need not be valid UTF-8, but a YAML config file
+// cannot hold anything else, so any entry printed for such a path would read
+// back as another one, with U+FFFD or another character where an invalid
+// byte was: an entry that could exempt a different store while this one
+// stays refused. Such a path is offered no entry.
+func listable(path string) bool {
+	return utf8.ValidString(path)
+}
+
+// unlistable stands in for the exemption where the store path is not
+// listable.
+const unlistable = "This store path is not valid UTF-8, which a YAML config file cannot hold, so it cannot be " +
+	"listed under allow_unsafe_permissions; repair the permissions instead, or move the store to a path that " +
+	"is valid UTF-8."
+
 // exemptNotYetAStore offers the exemption where no docket is at the path yet,
 // so there is no record whose integrity the exemption would be vouching for.
 //
 // Serving such a store still goes through SQLite's open, so where a sidecar
 // is a symbolic link the exemption is not offered as working.
 func exemptNotYetAStore(path string, issues []PermissionIssue) string {
+	if !listable(path) {
+		return unlistable
+	}
 	if blocksOpen(issues) {
 		return "SQLite cannot be relied on to open a store while a sidecar is a symbolic link, so listing " + configEntry(path) +
 			" under allow_unsafe_permissions will not serve it until each link named above is replaced."
@@ -221,10 +249,9 @@ func exemptNotYetAStore(path string, issues []PermissionIssue) string {
 // except a control character, which goccy/go-yaml's IsNeedQuoted does not
 // test for: a tab is left bare, where after a ":" the config reads a mapping,
 // and a line break turns the value into a block scalar that cannot be pasted
-// as one list entry. Those are
-// written double-quoted with Go's escapes, which YAML's double-quoted style
-// shares for every control character. A path that is not valid UTF-8 has no
-// YAML form at all, and cannot be listed whatever is printed here.
+// as one list entry. Those are written double-quoted with Go's escapes, which
+// YAML's double-quoted style shares for every control character. path must be
+// valid UTF-8 (listable).
 func configEntry(path string) string {
 	if strings.ContainsFunc(path, unicode.IsControl) {
 		return strconv.Quote(path)

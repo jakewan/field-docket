@@ -81,7 +81,7 @@ What that check does and does not cover:
 
 `field-docket snapshot` still works on a refused docket, deliberately: it writes a `0600` copy you can examine before deciding whether to trust the original. The exception is a docket whose `-wal`, `-shm` or `-journal` has been replaced by a symbolic link, which SQLite cannot be relied on to open until the link is replaced; the refusal says so. Note that taking a snapshot *opens* the docket — it produces a consistent logical copy, not an untouched image, and a binary newer than the docket upgrades its schema on opening it, which is a write. If you want the latter, copy the database and any `-wal`/`-shm`/`-journal` files beside it before running anything; for a store path that is a symbolic link, that is the file it leads to and the files beside that, which the refusal names.
 
-To go on using a docket as it is, list its path under `allow_unsafe_permissions` (see Configuration): the store path as you gave it, which the refusal names, not the file a link leads to. As with the snapshot, a docket whose `-wal`, `-shm` or `-journal` is a symbolic link cannot be relied on to be served until the link is replaced. The exemption is per-path and lasts until you remove it.
+To go on using a docket as it is, list its path under `allow_unsafe_permissions` (see Configuration): the store path as you gave it, which the refusal names, not the file a link leads to. A store path that is not valid UTF-8 cannot be written in the config, so the refusal says it cannot be listed rather than printing an entry. As with the snapshot, a docket whose `-wal`, `-shm` or `-journal` is a symbolic link cannot be relied on to be served until the link is replaced. The exemption is per-path and lasts until you remove it.
 
 ## Storage
 

@@ -298,3 +298,36 @@ func checkPermissions(path string) ([]PermissionIssue, error) {
 	_, issues, err := InspectPermissions(path)
 	return issues, err
 }
+
+// TestUnsafeStoreErrorPrintsNoEntryItCannotWrite covers a store path that is
+// not valid UTF-8, which a POSIX file name may be and a YAML config cannot
+// hold. Any entry printed for it would read back as another path, with U+FFFD
+// or another character where the invalid byte was, which may name a different
+// store, so the message offers no entry and says why. A path that genuinely
+// contains U+FFFD is offered one like any other.
+func TestUnsafeStoreErrorPrintsNoEntryItCannotWrite(t *testing.T) {
+	const offered = "under allow_unsafe_permissions in the config file"
+	for _, path := range []string{"/srv/docket\xff/field-docket.db", "/srv/docket\xff\t/field-docket.db"} {
+		for _, header := range []HeaderKind{HeaderMarked, HeaderEmpty, HeaderAbsent, HeaderUnmarked, HeaderUnknown} {
+			for _, issue := range []PermissionIssue{{Path: path, Mode: 0o644}, {Path: path + "-wal", Symlink: true}} {
+				msg := UnsafeStoreError(UnsafeStore{Path: path, Header: header, Issues: []PermissionIssue{issue}}).Error()
+				if strings.Contains(msg, offered) || strings.Contains(msg, "nor listing") || strings.Contains(msg, "so listing") {
+					t.Errorf("%q, header %v, %v: offers an entry YAML cannot hold:\n%s", path, header, issue, msg)
+				}
+				if !strings.Contains(msg, "not valid UTF-8") {
+					t.Errorf("%q, header %v, %v: does not say why no entry is offered:\n%s", path, header, issue, msg)
+				}
+			}
+		}
+	}
+
+	replaced := "/srv/docket\uFFFD/field-docket.db"
+	for _, header := range []HeaderKind{HeaderMarked, HeaderEmpty, HeaderAbsent, HeaderUnmarked, HeaderUnknown} {
+		msg := UnsafeStoreError(UnsafeStore{Path: replaced, Header: header, Issues: []PermissionIssue{
+			{Path: replaced, Mode: 0o644},
+		}}).Error()
+		if !strings.Contains(msg, offered) || strings.Contains(msg, "not valid UTF-8") {
+			t.Errorf("header %v: a path holding U+FFFD itself gets no entry:\n%s", header, msg)
+		}
+	}
+}
