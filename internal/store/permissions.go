@@ -168,7 +168,7 @@ func UnsafeStoreError(u UnsafeStore) error {
 	// issues above name resolved files; an entry copied from those would never
 	// match a store reached through a link.
 	database := "the database"
-	if leadsElsewhere(u.Path, u.Resolved) {
+	if leadsElsewhere(u.Path, u.Resolved) && intact(u.Resolved) {
 		database = u.Resolved
 	}
 	//
@@ -184,18 +184,18 @@ func UnsafeStoreError(u UnsafeStore) error {
 	case blocksOpen(u.Issues) && !listable(u.Path):
 		fmt.Fprintf(&b, ". SQLite cannot be relied on to open a docket while a sidecar is a symbolic link, so "+
 			"`field-docket snapshot --store %s <destination>` cannot be relied on until each link named above "+
-			"is replaced. %s", shellQuote(u.Path), unlistable)
+			"is replaced. %s", snapshotStore(u.Path), unlistable)
 	case blocksOpen(u.Issues):
 		fmt.Fprintf(&b, ". SQLite cannot be relied on to open a docket while a sidecar is a symbolic link, so neither "+
 			"`field-docket snapshot --store %s <destination>` nor listing %s under allow_unsafe_permissions "+
-			"can be relied on until each link named above is replaced.", shellQuote(u.Path), configEntry(u.Path))
+			"can be relied on until each link named above is replaced.", snapshotStore(u.Path), configEntry(u.Path))
 	case !listable(u.Path):
 		fmt.Fprintf(&b, "; `field-docket snapshot --store %s <destination>` also works, "+
-			"but it opens the docket to do so. %s", shellQuote(u.Path), unlistable)
+			"but it opens the docket to do so. %s", snapshotStore(u.Path), unlistable)
 	default:
 		fmt.Fprintf(&b, "; `field-docket snapshot --store %s <destination>` also works, "+
 			"but it opens the docket to do so. To keep using this docket as it is, list %s under "+
-			"allow_unsafe_permissions in the config file.", shellQuote(u.Path), configEntry(u.Path))
+			"allow_unsafe_permissions in the config file.", snapshotStore(u.Path), configEntry(u.Path))
 	}
 
 	return errors.New(b.String())
@@ -216,7 +216,7 @@ const (
 // byte was: an entry that could exempt a different store while this one
 // stays refused. Such a path is offered no entry.
 func listable(path string) bool {
-	return utf8.ValidString(path)
+	return intact(path)
 }
 
 // unlistable stands in for the exemption where the store path is not
@@ -310,17 +310,44 @@ func DescribeIssues(issues []PermissionIssue) string {
 	return strings.Join(parts, "; ")
 }
 
+// intact reports whether path reaches the operator as it is. A refusal
+// travels to the calling agent as JSON text, and encoding/json carries a byte
+// that is not valid UTF-8 as U+FFFD, so a command naming such a path would act
+// on another name, which may be another file. Such a path is never put in a
+// command to paste.
+func intact(path string) bool {
+	return utf8.ValidString(path)
+}
+
+// snapshotStore is the --store argument of the snapshot command the refusal
+// offers: path, quoted for the shell, or a placeholder where it is not intact.
+func snapshotStore(path string) string {
+	if !intact(path) {
+		return "<the store path>"
+	}
+	return shellQuote(path)
+}
+
 // writeRepair appends the remedy for issues: one chmod for every file whose
 // mode is loose, and a note for each symbolic link, which chmod must not touch.
+// Where a file to repair is not intact, the chmod keeps its shape with a
+// placeholder for the files and says why.
 func writeRepair(b *strings.Builder, issues []PermissionIssue, lead string) {
 	var repair []string
 	var links []string
+	carried := true
 	for _, issue := range issues {
 		if issue.Symlink {
 			links = append(links, issue.Path)
 			continue
 		}
+		carried = carried && intact(issue.Path)
 		repair = append(repair, shellQuote(issue.Path))
+	}
+	if !carried {
+		fmt.Fprintf(b, "%s\n    chmod 0600 <each loose file named above>\n A name among them is not valid UTF-8, "+
+			"which this message cannot carry intact, so they are not printed here to paste.\n", lead)
+		repair = nil
 	}
 
 	// One command, ending the sentence before the paths so no punctuation abuts

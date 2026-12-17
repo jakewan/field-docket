@@ -331,3 +331,42 @@ func TestUnsafeStoreErrorPrintsNoEntryItCannotWrite(t *testing.T) {
 		}
 	}
 }
+
+// TestUnsafeStoreErrorPrintsNoCommandItCannotCarry covers a refusal naming a
+// file whose name is not valid UTF-8. The refusal reaches the operator as
+// JSON text, which carries such a byte as U+FFFD, so a pasted chmod or
+// snapshot command would act on another name, which may be another file. The
+// commands keep their shape with a placeholder for the path they cannot
+// carry, and say why. That holds where the store path itself is valid and
+// only the file a link leads to is not.
+func TestUnsafeStoreErrorPrintsNoCommandItCannotCarry(t *testing.T) {
+	const bad = "/srv/docket\xff/field-docket.db"
+	for _, tc := range []struct {
+		name, path, resolved string
+	}{
+		{name: "the store path", path: bad},
+		{name: "the file a valid link leads to", path: "/srv/linked.db", resolved: bad},
+	} {
+		for _, header := range []HeaderKind{HeaderMarked, HeaderEmpty, HeaderAbsent, HeaderUnmarked, HeaderUnknown} {
+			t.Run(tc.name+"/"+header.String(), func(t *testing.T) {
+				msg := UnsafeStoreError(UnsafeStore{Path: tc.path, Resolved: tc.resolved, Header: header, Issues: []PermissionIssue{
+					{Path: bad, Mode: 0o644},
+				}}).Error()
+				for _, line := range strings.Split(msg, "\n") {
+					if strings.Contains(line, "chmod 0600") && strings.Contains(line, "\xff") {
+						t.Errorf("prints a chmod JSON cannot carry: %q", line)
+					}
+				}
+				if strings.Contains(msg, "--store "+shellQuote(bad)) {
+					t.Errorf("prints a snapshot command JSON cannot carry:\n%s", msg)
+				}
+				if strings.Contains(msg, "copy "+bad) {
+					t.Errorf("names a file to copy by a name JSON cannot carry:\n%s", msg)
+				}
+				if !strings.Contains(msg, "not valid UTF-8") {
+					t.Errorf("does not say why the path is left out:\n%s", msg)
+				}
+			})
+		}
+	}
+}
