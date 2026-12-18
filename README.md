@@ -82,7 +82,7 @@ What that check does and does not cover:
 
 `field-docket snapshot` still works on a refused docket, deliberately: it writes a `0600` copy you can examine before deciding whether to trust the original. The exception is a docket whose `-wal`, `-shm` or `-journal` has been replaced by a symbolic link, which SQLite cannot be relied on to open until the link is replaced; the refusal says so. Note that taking a snapshot *opens* the docket — it produces a consistent logical copy, not an untouched image, and a binary newer than the docket upgrades its schema on opening it, which is a write. If you want the latter, copy the database and any `-wal`/`-shm`/`-journal` files beside it before running anything; for a store path that is a symbolic link, that is the file it leads to and the files beside that, which the refusal names.
 
-To go on using a docket as it is, list its path under `allow_unsafe_permissions` (see Configuration): the store path as you gave it, which the refusal names, not the file a link leads to. A store path that is not valid UTF-8 cannot be written in the config, so the refusal says it cannot be listed rather than printing an entry, and it puts no such name in a command to paste, since the refusal reaches you as text that cannot carry it intact. As with the snapshot, a docket whose `-wal`, `-shm` or `-journal` is a symbolic link cannot be relied on to be served until the link is replaced. The exemption is per-path and lasts until you remove it.
+To go on using a docket as it is, list the path the refusal prints under `allow_unsafe_permissions` (see Configuration). That is the database the store path leads to, not a link on the way, so the exemption stays with the docket you were shown if the link is later pointed elsewhere. A path that is not valid UTF-8 cannot be written in the config: where only the database's name is not, the refusal prints the store path instead, and where neither can be written, it says no entry can be listed rather than printing one. It puts no such name in a command to paste either, since the refusal reaches you as text that cannot carry it intact. As with the snapshot, a docket whose `-wal`, `-shm` or `-journal` is a symbolic link cannot be relied on to be served until the link is replaced. The exemption lasts until you remove it.
 
 ## Storage
 
@@ -104,11 +104,14 @@ To override, create `$XDG_CONFIG_HOME/field-docket/config.yml`:
 store: ~/.local/state/field-docket/field-docket.db
 
 # Dockets to serve even though their files are reachable by more than their
-# owner. Each entry is a store path. Entries are compared as paths, so a
-# relative and an absolute spelling of the same file match, but listing one
-# store path never exempts another; an entry for a symbolic link exempts
-# whatever the link leads to when the server starts. Omit this key to have
-# every docket checked.
+# owner. Each entry is a store path, resolved through symbolic links and ".."
+# the way the store path is, and exempts the docket whose database it leads
+# to: spelled through links or "..", it still matches, and no other docket
+# does. An entry for a symbolic link exempts whatever the link leads to when
+# the server starts, and one that cannot be resolved, such as a link that
+# leads nowhere, exempts nothing. An entry is only as trustworthy as the
+# directories and links along it, since whoever can change those decides
+# where it leads. Omit this key to have every docket checked.
 allow_unsafe_permissions:
   - /srv/shared/field-docket.db
 ```
