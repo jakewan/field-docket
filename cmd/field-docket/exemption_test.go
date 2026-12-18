@@ -21,8 +21,8 @@ func looseDocket(t *testing.T, path string) {
 
 // exemptedBy resolves the store at storePath with entries listed under
 // allow_unsafe_permissions, and reports whether it is served, with the
-// refusal where it is not.
-func exemptedBy(t *testing.T, storePath string, entries ...string) (bool, error) {
+// refusal's text where it is not.
+func exemptedBy(t *testing.T, storePath string, entries ...string) (served bool, refusal string) {
 	t.Helper()
 	body := "allow_unsafe_permissions:\n"
 	for _, e := range entries {
@@ -32,7 +32,10 @@ func exemptedBy(t *testing.T, storePath string, entries ...string) (bool, error)
 	if err != nil {
 		t.Fatalf("resolve store %s: %v", storePath, err)
 	}
-	return target.unusable == nil, target.unusable
+	if target.unusable != nil {
+		return false, target.unusable.Error()
+	}
+	return true, ""
 }
 
 // TestResolveStoreExemptsALinkedStoreByEitherName covers a store reached
@@ -162,11 +165,10 @@ func TestResolveStorePinsTheExemptionItPrintsToTheDocketLookedAt(t *testing.T) {
 		t.Fatalf("symlink: %v", err)
 	}
 
-	_, refusal := exemptedBy(t, link)
-	if refusal == nil {
+	served, msg := exemptedBy(t, link)
+	if served {
 		t.Fatal("served a store readable by others")
 	}
-	msg := refusal.Error()
 	_, after, found := strings.Cut(msg, "list ")
 	listed, _, ok := strings.Cut(after, " under allow_unsafe_permissions")
 	if !found || !ok {
