@@ -118,3 +118,34 @@ func resolvePath(path string) (string, error) {
 	}
 	return resolveDatabasePath(abs)
 }
+
+// Exempts reports whether any entry names the docket whose database is
+// database, as InspectPermissions resolved it for the store path. Each entry
+// is resolved the same way, so an entry and a store path match when they lead
+// to the same database, whatever links or ".." either is spelled through:
+// cleaning a spelling as text would take a ".." from the wrong directory, and
+// could name another docket. git's safe.directory resolves both sides of its
+// comparison the same way, for the same reason.
+//
+// An entry that cannot be resolved here, such as a link that leads nowhere,
+// exempts nothing and is no error. One config may be shared across machines,
+// and an entry naming a path that exists only on another is not a fault on
+// this one; git's safe.directory skips such an entry for that reason.
+//
+// Resolving an entry trusts every directory and link along it: whoever can
+// change one of them decides which docket the entry reaches.
+//
+// The permission check and this match share one resolver. Were it to drift
+// from the one SQLite uses, the check would judge files SQLite does not open
+// and this would match that same file, so the exemption would add nothing
+// wrong of its own; TestOpeningThroughALinkKeepsTheSidecarsBesideItsTarget is
+// what catches the drift.
+func Exempts(database string, entries []string) bool {
+	for _, entry := range entries {
+		resolved, err := resolvePath(entry)
+		if err == nil && resolved == database {
+			return true
+		}
+	}
+	return false
+}

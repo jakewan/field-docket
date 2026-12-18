@@ -13,7 +13,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/jakewan/field-docket/internal/config"
@@ -405,11 +404,7 @@ func resolveStore(ctx context.Context, flags storeFlags) (storeTarget, error) {
 		return target, nil
 	}
 
-	exempt, err := allowlisted(target.path, cfg.AllowUnsafePermissions)
-	if err != nil {
-		return storeTarget{}, err
-	}
-	if !exempt {
+	if !store.Exempts(target.resolved, cfg.AllowUnsafePermissions) {
 		target.unusable = store.UnsafeStoreError(store.UnsafeStore{
 			Path:       displayPath(target.path),
 			Resolved:   target.resolved,
@@ -438,71 +433,6 @@ func unnamedStoreError(t storeTarget) error {
 	return fmt.Errorf("--require-store is set, but nothing names the store: --store was not passed and %s, "+
 		"so it would fall back to %s; name the store with store: in the config or with --store",
 		looked, fallback)
-}
-
-// allowlisted reports whether any entry names the same file as path.
-//
-// Compared as paths rather than as strings. The two spellings reach this from
-// different directions — the store path from the config's store key or the XDG
-// default, the entry typed by an operator reading a refusal — so requiring them
-// to match character for character would make an exemption fail on a relative
-// spelling against an absolute one, silently. That is the worst way for the one
-// mechanism that exists for when this guard is wrong to break.
-//
-// Compared through exemptionKey, which makes each spelling absolute without
-// following the link the store path names: a store reached by a link still
-// needs its own entry. Following that link would mean failing on a path that
-// does not resolve, which is a new way for the escape hatch to stop working in
-// exchange for a case nothing has asked for.
-func allowlisted(path string, entries []string) (bool, error) {
-	if len(entries) == 0 {
-		return false, nil
-	}
-	want, err := exemptionKey(path)
-	if err != nil {
-		return false, fmt.Errorf("resolving store path %s: %w", path, err)
-	}
-	for _, entry := range entries {
-		got, aerr := exemptionKey(entry)
-		if aerr != nil {
-			return false, fmt.Errorf("resolving allow_unsafe_permissions entry %s: %w", entry, aerr)
-		}
-		if got == want {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
-// exemptionKey is the spelling allowlisted compares: absolute, and cleaned
-// wherever cleaning names the same file the kernel reaches. Cleaning removes
-// "alias/.." lexically, but the kernel takes the ".." from wherever a link
-// "alias" leads, so there the cleaned spelling can name another docket, whose
-// entry would then exempt this one. A path holding a ".." is cleaned only
-// where its directory resolves to the same place spelled either way; where it
-// does not, or cannot be resolved, it is compared as written, made absolute
-// as displayPath prints it, so the entry a refusal names still matches.
-func exemptionKey(p string) (string, error) {
-	if !slices.Contains(strings.Split(filepath.ToSlash(p), "/"), "..") {
-		return filepath.Abs(p)
-	}
-	raw := p
-	if !filepath.IsAbs(raw) {
-		wd, err := os.Getwd()
-		if err != nil {
-			return "", err
-		}
-		raw = wd + string(filepath.Separator) + p
-	}
-	// Split at the last separator rather than with filepath.Dir, which would
-	// clean the ".." away before it could be compared.
-	dir := raw[:strings.LastIndexFunc(raw, func(r rune) bool { return r < 0x80 && os.IsPathSeparator(uint8(r)) })+1]
-	asWritten, werr := filepath.EvalSymlinks(dir)
-	cleaned, cerr := filepath.EvalSymlinks(filepath.Clean(dir))
-	if werr == nil && cerr == nil && asWritten == cleaned {
-		return filepath.Clean(raw), nil
-	}
-	return raw, nil
 }
 
 // runSnapshot writes a consistent copy of the store to the given destination.
