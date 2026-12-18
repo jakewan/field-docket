@@ -111,9 +111,13 @@ func Load(_ context.Context, override string) (*Config, error) {
 		if trimmed == "" {
 			continue
 		}
-		expanded, xerr := expandTildeAsWritten(trimmed, "allow_unsafe_permissions entry")
-		if xerr != nil {
-			return nil, xerr
+		// An entry whose ~ cannot be expanded names no file on this machine,
+		// so it is skipped as store.Exempts skips an entry that cannot be
+		// resolved: one config may be shared across machines, and the entry
+		// may name a path on another.
+		expanded, ok := expandTildeAsWritten(trimmed)
+		if !ok {
+			continue
 		}
 		allowed = append(allowed, expanded)
 	}
@@ -182,16 +186,17 @@ func ExpandTilde(path, field string) (string, error) {
 // path keeps ExpandTilde's cleaning, since changing it would move an existing
 // config onto another docket; an entry is matched by the docket it resolves
 // to, so keeping it as written makes it name the docket the kernel reaches.
-func expandTildeAsWritten(path, field string) (string, error) {
+// ok is false where there is no home directory to expand a leading ~ against.
+func expandTildeAsWritten(path string) (expanded string, ok bool) {
 	if path != "~" && !strings.HasPrefix(path, "~/") {
-		return path, nil
+		return path, true
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return "", fmt.Errorf("expanding ~ in %s: %w", field, err)
+		return "", false
 	}
 	if path == "~" {
-		return home, nil
+		return home, true
 	}
-	return strings.TrimSuffix(home, string(filepath.Separator)) + string(filepath.Separator) + path[2:], nil
+	return strings.TrimSuffix(home, string(filepath.Separator)) + string(filepath.Separator) + path[2:], true
 }
