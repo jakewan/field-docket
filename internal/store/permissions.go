@@ -157,14 +157,15 @@ func UnsafeStoreError(u UnsafeStore) error {
 	}
 	writeRepair(&b, u.Issues, lead)
 
-	// Deliberately not offered as a way to capture the docket untouched: taking
-	// one opens the store, which creates its -wal/-shm sidecars beside it, and
-	// on a docket written by an older build would bring the schema forward. An
-	// operator wanting an unaltered image should copy the files first.
 	database := "the database"
 	if LeadsElsewhere(u.Path, u.Resolved) && intact(u.Resolved) {
 		database = u.Resolved
 	}
+	// The snapshot is deliberately not offered as a way to capture the docket
+	// untouched: taking one opens the store, which creates its -wal/-shm
+	// sidecars beside it, and on a docket written by an older build would
+	// bring the schema forward. An operator wanting an unaltered image should
+	// copy the files first.
 	//
 	// Both the snapshot and the exemption go through SQLite's open, which
 	// opens its sidecars with O_NOFOLLOW (unixOpen, and the -shm open), so
