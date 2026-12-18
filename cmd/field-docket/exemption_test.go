@@ -70,13 +70,13 @@ func TestResolveStoreExemptsALinkedStoreByEitherName(t *testing.T) {
 	}
 }
 
-// TestResolveStoreExemptsAStoreNamedThroughALinkAndItsParent covers the
+// TestResolveStoreExemptsAStoreByAnEntryThroughALinkAndItsParent covers the
 // direction TestResolveStoreExemptsOnlyTheDocketAParentTraversalReaches does
-// not: the store named through a directory link and "..", the entry naming
-// the docket that spelling reaches. The link's target sits under another
-// parent, so cleaning the spelling as text would name a different file; only
-// resolving it reaches the docket the entry names.
-func TestResolveStoreExemptsAStoreNamedThroughALinkAndItsParent(t *testing.T) {
+// not: the store named directly, the entry spelled through a directory link
+// and "..". The link's target sits under another parent, so cleaning the
+// entry as text would name a different file; only resolving it reaches the
+// store.
+func TestResolveStoreExemptsAStoreByAnEntryThroughALinkAndItsParent(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("needs symbolic links")
 	}
@@ -95,8 +95,8 @@ func TestResolveStoreExemptsAStoreNamedThroughALinkAndItsParent(t *testing.T) {
 	// Joined by hand, since filepath.Join would clean the ".." away.
 	spelled := dir + "/state/alias/../docket.db"
 
-	if served, refusal := exemptedBy(t, spelled, reached); !served {
-		t.Errorf("listing %s did not exempt %s, which leads to it: %v", reached, spelled, refusal)
+	if served, refusal := exemptedBy(t, reached, spelled); !served {
+		t.Errorf("listing %s, which leads to %s, did not exempt it: %v", spelled, reached, refusal)
 	}
 }
 
