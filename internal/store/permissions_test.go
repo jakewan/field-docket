@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -300,6 +301,47 @@ func TestInspectPermissionsAcceptsASoundStore(t *testing.T) {
 func checkPermissions(path string) ([]PermissionIssue, error) {
 	_, issues, err := InspectPermissions(path)
 	return issues, err
+}
+
+// TestUnsafeStoreErrorPrintsTheDatabaseTheStorePathLeadsTo covers which path
+// the refusal offers as the exemption entry for a store path that leads
+// elsewhere through a link. The database it leads to is the docket the
+// operator was shown, and an entry naming it stays with that docket if the
+// link is later pointed elsewhere, so it is offered wherever the config can
+// hold it. Where it cannot, the store path is offered instead, which the
+// config can hold and which still names this docket today; where neither can
+// be held, no entry is offered.
+func TestUnsafeStoreErrorPrintsTheDatabaseTheStorePathLeadsTo(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, resolved string
+		want                 string // the entry printed, or "" for none
+	}{
+		{name: "both listable", path: "/srv/link.db", resolved: "/srv/real/docket.db", want: "/srv/real/docket.db"},
+		{name: "the database not listable", path: "/srv/link.db", resolved: "/srv/real\xff/docket.db", want: "/srv/link.db"},
+		{name: "the store path not listable", path: "/srv/link\xff.db", resolved: "/srv/real/docket.db", want: "/srv/real/docket.db"},
+		{name: "neither listable", path: "/srv/link\xff.db", resolved: "/srv/real\xff/docket.db", want: ""},
+	} {
+		for _, header := range []HeaderKind{HeaderMarked, HeaderEmpty, HeaderAbsent} {
+			t.Run(fmt.Sprintf("%s, header %v", tc.name, header), func(t *testing.T) {
+				msg := UnsafeStoreError(UnsafeStore{Path: tc.path, Resolved: tc.resolved, Header: header,
+					Issues: []PermissionIssue{{Path: tc.resolved, Mode: 0o644}}}).Error()
+				_, after, found := strings.Cut(msg, "list ")
+				entry, _, ok := strings.Cut(after, " under allow_unsafe_permissions")
+				if tc.want == "" {
+					if found && ok {
+						t.Errorf("offers the entry %q, which the config cannot hold:\n%s", entry, msg)
+					}
+					return
+				}
+				if !found || !ok {
+					t.Fatalf("offers no entry, want %q:\n%s", tc.want, msg)
+				}
+				if entry != tc.want {
+					t.Errorf("offers the entry %q, want %q:\n%s", entry, tc.want, msg)
+				}
+			})
+		}
+	}
 }
 
 // TestUnsafeStoreErrorPrintsNoEntryItCannotWrite covers a store path that is
