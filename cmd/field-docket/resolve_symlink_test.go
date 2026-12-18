@@ -50,10 +50,12 @@ func loosenedLinkedStore(t *testing.T) (link, target string) {
 
 // TestResolveStoreRefusesALinkedStoreByTheFilesItLeadsTo covers the refusal an
 // operator reads for a store path that is a symbolic link. The repair has to
-// land on the files SQLite uses, beside the target; the snapshot and the
-// exemption take the store path as the operator gave it, since that is what
-// both are matched by; and the message says where that path leads, so the
-// operator can tell why the files it names are not the ones they typed.
+// land on the files SQLite uses, beside the target; the snapshot takes the
+// store path as the operator gave it, since a snapshot run without --store
+// would copy whichever store the config names; the exemption names the
+// target, the docket the operator was shown; and the message says where that
+// path leads, so the operator can tell why the files it names are not the
+// ones they typed.
 func TestResolveStoreRefusesALinkedStoreByTheFilesItLeadsTo(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("file mode bits are synthesised on Windows")
@@ -73,7 +75,7 @@ func TestResolveStoreRefusesALinkedStoreByTheFilesItLeadsTo(t *testing.T) {
 	for _, want := range []struct{ fragment, why string }{
 		{"chmod 0600 " + target + "-wal", "repairs the -wal SQLite uses, beside the target"},
 		{"field-docket snapshot --store " + link + " <destination>", "snapshots by the store path as given"},
-		{"list " + link + " under allow_unsafe_permissions", "names the path the exemption is matched by"},
+		{"list " + target + " under allow_unsafe_permissions", "names the docket the exemption is for, not the link"},
 		{"The store path leads to " + target + " and", "says where the store path leads"},
 		{"copy " + target + " and any -wal/-shm/-journal files", "names the files to copy, not the link"},
 	} {
@@ -357,7 +359,7 @@ func TestSnapshotFailsThroughALinkedSidecar(t *testing.T) {
 // that ".." from wherever the link leads, so "state/alias/../docket.db" names
 // a docket under the link's target, not "state/docket.db"; an entry for the
 // latter is another docket's, and must leave this one refused, while the
-// spelling the refusal names exempts it.
+// spelling itself, or the docket it reaches, exempts it.
 func TestResolveStoreExemptsOnlyTheDocketAParentTraversalReaches(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("needs symbolic links")
@@ -386,6 +388,11 @@ func TestResolveStoreExemptsOnlyTheDocketAParentTraversalReaches(t *testing.T) {
 	}{
 		{entry: filepath.Join(dir, "state", "docket.db"), served: false},
 		{entry: path, served: true},
+		// The docket the spelling reaches, named directly.
+		{entry: reached, served: true},
+		// Through the link without the "..": a file beside the target, not
+		// the docket.
+		{entry: dir + "/state/alias/docket.db", served: false},
 	} {
 		t.Run(tc.entry, func(t *testing.T) {
 			configPath := filepath.Join(t.TempDir(), "config.yml")

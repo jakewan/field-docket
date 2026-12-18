@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -197,4 +198,47 @@ func TestConfigExpandsALeadingTilde(t *testing.T) {
 	if cfg.Store != want {
 		t.Errorf("store = %q, want %q", cfg.Store, want)
 	}
+}
+
+// TestConfigSkipsAnEntryWhoseTildeCannotBeExpanded covers an entry beginning
+// with ~ where this machine has no home directory to expand it against. Such
+// an entry names no file here, so it exempts nothing and is no error, as an
+// entry that cannot be resolved is not: one config may be shared across
+// machines. The store path is the one this server opens, so a ~ there that
+// cannot be expanded stays an error.
+func TestConfigSkipsAnEntryWhoseTildeCannotBeExpanded(t *testing.T) {
+	t.Setenv("HOME", "")
+	other := filepath.Join(t.TempDir(), "field-docket.db")
+
+	for _, tc := range []struct {
+		name    string
+		entries []string
+		want    []string
+	}{
+		{name: "alone", entries: []string{"~/other.db"}, want: nil},
+		{name: "before an entry that needs no home", entries: []string{"~/other.db", other}, want: []string{other}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := "allow_unsafe_permissions:\n"
+			for _, e := range tc.entries {
+				body += "  - " + e + "\n"
+			}
+			t.Setenv("FIELD_DOCKET_CONFIG", writeConfig(t, t.TempDir(), body))
+
+			cfg, err := Load(context.Background(), "")
+			if err != nil {
+				t.Fatalf("load: %v", err)
+			}
+			if !slices.Equal(cfg.AllowUnsafePermissions, tc.want) {
+				t.Errorf("allow_unsafe_permissions = %q, want %q", cfg.AllowUnsafePermissions, tc.want)
+			}
+		})
+	}
+
+	t.Run("the store path", func(t *testing.T) {
+		t.Setenv("FIELD_DOCKET_CONFIG", writeConfig(t, t.TempDir(), "store: ~/field-docket.db\n"))
+		if _, err := Load(context.Background(), ""); err == nil {
+			t.Error("loaded a store path whose ~ cannot be expanded")
+		}
+	})
 }

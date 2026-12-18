@@ -118,12 +118,12 @@ func UnsafeStoreError(u UnsafeStore) error {
 		b.WriteString(" The file is empty; a store made from it would keep this mode, and so would the " +
 			"-wal and -shm files beside it.")
 		writeRepair(&b, u.Issues, repairLead)
-		b.WriteString(exemptNotYetAStore(u.Path, u.Issues))
+		b.WriteString(exemptNotYetAStore(u.Path, u.Resolved, u.Issues))
 		return errors.New(b.String())
 	case HeaderAbsent:
 		b.WriteString(" There is no database at the path itself, only these files beside it.")
 		writeRepair(&b, u.Issues, repairLead)
-		b.WriteString(exemptNotYetAStore(u.Path, u.Issues))
+		b.WriteString(exemptNotYetAStore(u.Path, u.Resolved, u.Issues))
 		return errors.New(b.String())
 	case HeaderUnmarked:
 		fmt.Fprintf(&b, " Its header does not carry field-docket's application ID. A docket can lack it here: "+
@@ -157,19 +157,15 @@ func UnsafeStoreError(u UnsafeStore) error {
 	}
 	writeRepair(&b, u.Issues, lead)
 
-	// Deliberately not offered as a way to capture the docket untouched: taking
-	// one opens the store, which creates its -wal/-shm sidecars beside it, and
-	// on a docket written by an older build would bring the schema forward. An
-	// operator wanting an unaltered image should copy the files first.
-	//
-	// The exemption names the path to list because allowlisted matches entries
-	// against the store path as given, never through its links, while the
-	// issues above name resolved files; an entry copied from those would never
-	// match a store reached through a link.
 	database := "the database"
 	if LeadsElsewhere(u.Path, u.Resolved) && intact(u.Resolved) {
 		database = u.Resolved
 	}
+	// The snapshot is deliberately not offered as a way to capture the docket
+	// untouched: taking one opens the store, which creates its -wal/-shm
+	// sidecars beside it, and on a docket written by an older build would
+	// bring the schema forward. An operator wanting an unaltered image should
+	// copy the files first.
 	//
 	// Both the snapshot and the exemption go through SQLite's open, which
 	// opens its sidecars with O_NOFOLLOW (unixOpen, and the -shm open), so
@@ -182,24 +178,29 @@ func UnsafeStoreError(u UnsafeStore) error {
 	// TestSnapshotFailsThroughALinkedSidecar pins the failing cases; were they
 	// to stop failing, the refusal would only be withholding remedies that work.
 	fmt.Fprintf(&b, "To copy the docket before touching it, copy %s and any -wal/-shm/-journal files beside it", database)
+	// The snapshot is run by the store path, so a store path that cannot be
+	// listed is one this message cannot carry intact either, and the snapshot
+	// is named without a command to paste. The entry is chosen apart from it
+	// (exemptionEntry), since it can name a file the store path cannot.
+	snapshot := "`field-docket snapshot`, run with --store naming this store,"
+	if listable(u.Path) {
+		snapshot = "`field-docket snapshot --store " + shellQuote(u.Path) + " <destination>`"
+	}
+	entry, canList := exemptionEntry(u.Path, u.Resolved)
 	switch {
-	// A store path that cannot be listed is one this message cannot carry
-	// intact either, so the snapshot is named without a command to paste.
-	case blocksOpen(u.Issues) && !listable(u.Path):
+	case blocksOpen(u.Issues) && !canList:
 		fmt.Fprintf(&b, ". SQLite cannot be relied on to open a docket while a sidecar is a symbolic link, so "+
-			"`field-docket snapshot`, run with --store naming this store, cannot be relied on until each link "+
-			"named above is replaced. %s", unlistable)
+			"%s cannot be relied on until each link named above is replaced. %s", snapshot, unlistable)
 	case blocksOpen(u.Issues):
 		fmt.Fprintf(&b, ". SQLite cannot be relied on to open a docket while a sidecar is a symbolic link, so neither "+
-			"`field-docket snapshot --store %s <destination>` nor listing %s under allow_unsafe_permissions "+
-			"can be relied on until each link named above is replaced.", shellQuote(u.Path), configEntry(u.Path))
-	case !listable(u.Path):
-		fmt.Fprintf(&b, "; `field-docket snapshot`, run with --store naming this store, also works, "+
-			"but it opens the docket to do so. %s", unlistable)
+			"%s nor listing %s under allow_unsafe_permissions "+
+			"can be relied on until each link named above is replaced.", snapshot, entry)
+	case !canList:
+		fmt.Fprintf(&b, "; %s also works, but it opens the docket to do so. %s", snapshot, unlistable)
 	default:
-		fmt.Fprintf(&b, "; `field-docket snapshot --store %s <destination>` also works, "+
+		fmt.Fprintf(&b, "; %s also works, "+
 			"but it opens the docket to do so. To keep using this docket as it is, list %s under "+
-			"allow_unsafe_permissions in the config file.", shellQuote(u.Path), configEntry(u.Path))
+			"allow_unsafe_permissions in the config file.", snapshot, entry)
 	}
 
 	return errors.New(b.String())
@@ -223,8 +224,9 @@ func listable(path string) bool {
 	return intact(path)
 }
 
-// unlistable stands in for the exemption where the store path is not
-// listable.
+// unlistable stands in for the exemption where no entry can be offered: the
+// store path is not listable, and the database it leads to cannot be offered
+// in its place (exemptionEntry).
 const unlistable = "This store path is not valid UTF-8, which a YAML config file cannot hold, so it cannot be " +
 	"listed under allow_unsafe_permissions; repair the permissions instead, or move the store to a path that " +
 	"is valid UTF-8."
@@ -234,16 +236,45 @@ const unlistable = "This store path is not valid UTF-8, which a YAML config file
 //
 // Serving such a store still goes through SQLite's open, so where a sidecar
 // is a symbolic link the exemption is not offered as working.
-func exemptNotYetAStore(path string, issues []PermissionIssue) string {
-	if !listable(path) {
+func exemptNotYetAStore(path, resolved string, issues []PermissionIssue) string {
+	entry, ok := exemptionEntry(path, resolved)
+	if !ok {
 		return unlistable
 	}
 	if blocksOpen(issues) {
-		return "SQLite cannot be relied on to open a store while a sidecar is a symbolic link, so listing " + configEntry(path) +
+		return "SQLite cannot be relied on to open a store while a sidecar is a symbolic link, so listing " + entry +
 			" under allow_unsafe_permissions cannot be relied on to serve it until each link named above is replaced."
 	}
-	return "To serve a store at this path with these permissions, list " + configEntry(path) + " under " +
+	return "To serve a store at this path with these permissions, list " + entry + " under " +
 		"allow_unsafe_permissions in the config file."
+}
+
+// exemptionEntry is the entry a refusal offers for the store at path, whose
+// database is resolved, written as the config reads it back (configEntry).
+//
+// It names the database, the docket the operator was shown, rather than the
+// store path: an entry names whichever docket it resolves to when the server
+// starts, so one naming a link would go on exempting whatever the link was
+// later pointed at, a docket nobody looked at. Where the config cannot hold
+// the database's name it falls back to the store path, which names this
+// docket only while its links lead here; where it can hold neither, ok is
+// false and no entry is offered.
+func exemptionEntry(path, resolved string) (entry string, ok bool) {
+	switch {
+	case resolved != "" && readsBack(resolved):
+		return configEntry(resolved), true
+	case readsBack(path):
+		return configEntry(path), true
+	}
+	return "", false
+}
+
+// readsBack reports whether an entry naming path would be read from the
+// config as path. Beyond being listable, it must not end in white space:
+// config.Load trims every entry, so one naming a file whose name ends in a
+// space would be read back as another file, and never match.
+func readsBack(path string) bool {
+	return listable(path) && strings.TrimSpace(path) == path
 }
 
 // configEntry writes path as it is to be pasted into the config's list, so

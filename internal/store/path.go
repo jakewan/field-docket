@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -117,4 +118,46 @@ func resolvePath(path string) (string, error) {
 		return "", err
 	}
 	return resolveDatabasePath(abs)
+}
+
+// Exempts reports whether any entry names the docket whose database is
+// database, as InspectPermissions resolved it for the store path. Each entry
+// is resolved the same way, so an entry and a store path match when they lead
+// to the same database, whatever links or ".." either is spelled through:
+// cleaning a spelling as text would take a ".." from the wrong directory, and
+// could name another docket. git's safe.directory likewise resolves both
+// sides of its comparison through their links before comparing.
+//
+// An entry that cannot be resolved here, such as a link that leads nowhere,
+// exempts nothing and is no error. One config may be shared across machines,
+// and an entry naming a path that exists only on another is not a fault on
+// this one; git's safe.directory skips such an entry for that reason. That
+// includes an entry the kernel cannot look up, such as a chain of links
+// longer than it follows: filepath.EvalSymlinks walks one link at a time and
+// would follow the chain further, to a docket no lookup of the entry reaches.
+//
+// Resolving an entry trusts every directory and link along it: whoever can
+// change one of them decides which docket the entry reaches.
+//
+// The permission check and this match share one resolver. Were it to drift
+// from the one SQLite uses, the check would judge files SQLite does not open
+// and this would match that same file, so the exemption would add nothing
+// wrong of its own. Each side of that drift is pinned to the kernel's
+// reading of a link and of a ".." after one: SQLite's by
+// TestOpeningThroughALinkKeepsTheSidecarsBesideItsTarget and
+// TestOpenMakesNoDirectoryTheKernelDoesNotReach, the resolver's by
+// TestInspectPermissionsResolvesLinksAnywhereInTheStorePath.
+func Exempts(database string, entries []string) bool {
+	for _, entry := range entries {
+		// A database not made yet is not found by the lookup, but still
+		// names a file, which resolvePath resolves.
+		if _, serr := os.Stat(entry); serr != nil && !errors.Is(serr, fs.ErrNotExist) {
+			continue
+		}
+		resolved, err := resolvePath(entry)
+		if err == nil && resolved == database {
+			return true
+		}
+	}
+	return false
 }
