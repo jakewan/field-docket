@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 )
 
@@ -133,58 +132,25 @@ func strandedWAL(path string, stat func(string) (os.FileInfo, error)) error {
 	return strandedError(db, missing, size, walPath, wal, link)
 }
 
-// absolutePath makes path absolute so a refusal names files an operator
-// elsewhere can find. The working directory is prefixed rather than
-// filepath.Abs used, which would clean "a/.." lexically before the links are
-// resolved, when the kernel resolves ".." from wherever a link "a" points.
-func absolutePath(path string) (string, error) {
-	if filepath.IsAbs(path) {
-		return path, nil
-	}
-	wd, err := os.Getwd()
-	if err != nil {
-		return "", err
-	}
-	return wd + string(filepath.Separator) + path, nil
-}
-
-// resolveDatabasePath names the database SQLite would open for path, through
-// any symbolic links. Where nothing is at path, the directory is resolved
-// instead, since the -wal SQLite would find is beside the file it would create
-// there; where the directory is missing too, there is nothing to find. A link
-// that leads nowhere is an error, and so refused.
-func resolveDatabasePath(path string) (string, error) {
-	_, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		// Split at the last separator rather than with filepath.Dir, which
-		// cleans "a/.." away before EvalSymlinks can follow the link "a".
-		i := strings.LastIndex(path, string(filepath.Separator))
-		dir, base := path[:i], path[i+1:]
-		// A file at the root leaves only the volume name: "" here, "C:" on
-		// Windows, which would name the working directory, not the root.
-		if dir == filepath.VolumeName(path) {
-			dir += string(filepath.Separator)
-		}
-		resolved, derr := filepath.EvalSymlinks(dir)
-		if errors.Is(derr, os.ErrNotExist) {
-			return path, nil
-		}
-		if derr != nil {
-			return "", derr
-		}
-		return filepath.Join(resolved, base), nil
-	}
-	if err != nil {
-		return "", err
-	}
-	return filepath.EvalSymlinks(path)
-}
-
 // uncheckable refuses a path whose files could not be inspected.
 func uncheckable(path string, cause error) error {
-	return fmt.Errorf("%w: could not check whether opening %s would delete a -wal beside it (%w)",
-		ErrWALUnchecked, path, cause)
+	return &uncheckedError{path: path, cause: cause}
 }
+
+// uncheckedError is the could-not-check refusal. It is a type of its own, not
+// a fmt.Errorf with %w, because the cause's text is shown escaped (ShowText)
+// while the cause itself stays reachable with errors.Is and errors.As.
+type uncheckedError struct {
+	path  string
+	cause error
+}
+
+func (e *uncheckedError) Error() string {
+	return fmt.Sprintf("%v: could not check whether opening %s would delete a -wal beside it (%s)",
+		ErrWALUnchecked, ShowPath(e.path), ShowText(e.cause.Error()))
+}
+
+func (e *uncheckedError) Unwrap() []error { return []error{ErrWALUnchecked, e.cause} }
 
 // strandedError describes a -wal SQLite would delete, and names the files to
 // copy before anything is changed and the files to move aside after: a copy
@@ -228,7 +194,7 @@ func strandedError(db string, missing bool, size int64, walPath string, wal os.F
 	}
 	alsoLink := ""
 	if link != "" {
-		alsoLink = ", and the link at " + link + " with " + pronoun + ","
+		alsoLink = ", and the link at " + ShowPath(link) + " with " + pronoun + ","
 	}
 
 	if !wal.Mode().IsRegular() {
@@ -237,7 +203,7 @@ func strandedError(db string, missing bool, size int64, walPath string, wal os.F
 		}
 		return fmt.Errorf("%w: the database %s %s, but the -wal beside it, %s, is %s, which opening the "+
 			"database with SQLite would try to delete. It holds no observations, so moving %s aside%s lets "+
-			"field-docket create a new store at the store path", ErrStrandedWAL, db, state, walPath,
+			"field-docket create a new store at the store path", ErrStrandedWAL, ShowPath(db), state, ShowPath(walPath),
 			describeType(wal.Mode()), moved, alsoLink)
 	}
 
@@ -248,14 +214,18 @@ func strandedError(db string, missing bool, size int64, walPath string, wal os.F
 		"observations not yet written into the database; opening the database with SQLite — the sqlite3 "+
 		"shell, another tool, or a field-docket build older than this one — deletes that -wal. Before "+
 		"changing anything, copy %s somewhere safe; once the copy is safe, moving %s aside%s lets "+
-		"field-docket create a new store at the store path", ErrStrandedWAL, db, state, walPath, wal.Size(),
+		"field-docket create a new store at the store path", ErrStrandedWAL, ShowPath(db), state, ShowPath(walPath), wal.Size(),
 		joinFiles(keep), moved, alsoLink)
 }
 
 // joinFiles lists paths as a reader would: "a", "a and b", "a, b and c".
 func joinFiles(files []string) string {
-	if len(files) == 1 {
-		return files[0]
+	shown := make([]string, len(files))
+	for i, f := range files {
+		shown[i] = ShowPath(f)
 	}
-	return strings.Join(files[:len(files)-1], ", ") + " and " + files[len(files)-1]
+	if len(shown) == 1 {
+		return shown[0]
+	}
+	return strings.Join(shown[:len(shown)-1], ", ") + " and " + shown[len(shown)-1]
 }

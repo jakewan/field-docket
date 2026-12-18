@@ -3,13 +3,19 @@ package store
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // strandedWALBytes returns the bytes of a -wal holding a committed
@@ -522,11 +528,13 @@ func TestStrandedWALRefusesASizeWhosePageCountWraps(t *testing.T) {
 	}
 }
 
-// TestOpenRechecksOnceItHasMadeTheDirectory covers a path whose meaning
-// changes when Open makes its directory: before, a missing component hides a
-// -wal further along; once it exists, the same spelling, through a link and
-// "..", leads to that -wal. Open must not create a database beside it.
-func TestOpenRechecksOnceItHasMadeTheDirectory(t *testing.T) {
+// TestOpenRefusesBeforeMakingADirectoryThatWouldRevealAWAL covers a path
+// whose meaning would change were Open to make its directory: a missing
+// component hides a -wal further along, which the same spelling, through a
+// link and "..", would reach once it existed. Open must not create a database
+// beside it, and refuses before making the directory, since where the path
+// leads cannot be checked until then.
+func TestOpenRefusesBeforeMakingADirectoryThatWouldRevealAWAL(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("needs symbolic links")
 	}
@@ -550,8 +558,8 @@ func TestOpenRechecksOnceItHasMadeTheDirectory(t *testing.T) {
 			t.Errorf("close: %v", cerr)
 		}
 	}
-	if !errors.Is(err, ErrStrandedWAL) {
-		t.Fatalf("Open = %v, want ErrStrandedWAL", err)
+	if !errors.Is(err, ErrWALUnchecked) {
+		t.Fatalf("Open = %v, want ErrWALUnchecked", err)
 	}
 	assertUnchanged(t, wal, stranded)
 	if _, serr := os.Stat(filepath.Join(dir, "real", "new", "field-docket.db")); !errors.Is(serr, os.ErrNotExist) {
@@ -593,4 +601,272 @@ func TestOpenKeepsToTheDirectoryItWasOpenedIn(t *testing.T) {
 		t.Errorf("List found %d observations, want the one recorded where the store was opened", page.Total)
 	}
 	assertUnchanged(t, filepath.Join(second, "field-docket.db-wal"), stranded)
+}
+
+// TestOpenRefusesAPathItsMissingDirectoryWouldRedirect covers a path holding
+// a ".." whose directory is missing. Once that directory exists, whoever
+// makes it, the same spelling can turn through a link toward files no check
+// could see beforehand: an existing docket, or loose sidecars SQLite
+// would adopt for a database created beside them. So Open refuses before it
+// makes anything.
+func TestOpenRefusesAPathItsMissingDirectoryWouldRedirect(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs symbolic links")
+	}
+	for _, tc := range []struct {
+		name  string
+		plant func(t *testing.T, far string)
+	}{
+		{name: "an existing docket", plant: func(t *testing.T, far string) {
+			closedStoreAt(t, filepath.Join(far, "field-docket.db"))
+		}},
+		{name: "a loose -wal and no docket", plant: func(t *testing.T, far string) {
+			writeFileAt(t, filepath.Join(far, "field-docket.db-wal"), nil)
+			chmod(t, filepath.Join(far, "field-docket.db-wal"), 0o644)
+		}},
+		{name: "a loose -shm and no docket", plant: func(t *testing.T, far string) {
+			writeFileAt(t, filepath.Join(far, "field-docket.db-shm"), nil)
+			chmod(t, filepath.Join(far, "field-docket.db-shm"), 0o644)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := realTempDir(t)
+			far := filepath.Join(dir, "real", "new")
+			if err := os.MkdirAll(far, 0o700); err != nil {
+				t.Fatalf("mkdir: %v", err)
+			}
+			if err := os.Mkdir(filepath.Join(dir, "real", "sub"), 0o700); err != nil {
+				t.Fatalf("mkdir: %v", err)
+			}
+			symlink(t, filepath.Join(dir, "real", "sub"), filepath.Join(dir, "link"))
+			tc.plant(t, far)
+			before := snapshotDir(t, far)
+
+			// Joined by hand, since filepath.Join would clean the ".." away.
+			path := dir + "/new/../link/../new/field-docket.db"
+			st, err := Open(context.Background(), path)
+			if err == nil {
+				if cerr := st.Close(); cerr != nil {
+					t.Errorf("close: %v", cerr)
+				}
+			}
+			if !errors.Is(err, ErrWALUnchecked) {
+				t.Fatalf("Open = %v, want ErrWALUnchecked", err)
+			}
+			if _, serr := os.Stat(filepath.Join(dir, "new")); !errors.Is(serr, os.ErrNotExist) {
+				t.Errorf("Open made the missing directory before refusing (stat: %v)", serr)
+			}
+			if after := snapshotDir(t, far); !maps.Equal(before, after) {
+				t.Errorf("the files the path would reach changed: before %v, after %v", before, after)
+			}
+		})
+	}
+}
+
+// TestOpenServesALinkThenDotDotWhoseDirectoriesExist is the accept case to
+// the refusal above: a ".." after a link, with every directory there already,
+// leads where it leads before anything is made, so the checks see the files
+// SQLite will use and nothing is refused, for the session that creates the
+// store or one that opens it after.
+func TestOpenServesALinkThenDotDotWhoseDirectoriesExist(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs symbolic links")
+	}
+	dir := realTempDir(t)
+	if err := os.MkdirAll(filepath.Join(dir, "a", "b"), 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "x"), 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	symlink(t, filepath.Join(dir, "a", "b"), filepath.Join(dir, "x", "link"))
+
+	path := dir + "/x/link/../field-docket.db"
+	for _, session := range []string{"first", "second"} {
+		st, err := Open(context.Background(), path)
+		if err != nil {
+			t.Fatalf("%s session: Open = %v, want the store served", session, err)
+		}
+		if cerr := st.Close(); cerr != nil {
+			t.Errorf("close: %v", cerr)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "a", "field-docket.db")); err != nil {
+		t.Errorf("the store is not where the link and \"..\" lead: %v", err)
+	}
+}
+
+// snapshotDir records the name, size and mode of each file in dir.
+func snapshotDir(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read dir: %v", err)
+	}
+	got := make(map[string]string, len(entries))
+	for _, e := range entries {
+		info, ierr := e.Info()
+		if ierr != nil {
+			t.Fatalf("stat %s: %v", e.Name(), ierr)
+		}
+		got[e.Name()] = fmt.Sprintf("%d %v", info.Size(), info.Mode())
+	}
+	return got
+}
+
+// TestOpenMakesNoDirectoryTheKernelDoesNotReach covers a store path holding a
+// link then a "..", whose directory exists where the kernel resolves it but
+// not where the path is cleaned as text. The kernel takes the ".." from where
+// the link leads, so the store's directory is the one under the link's
+// target; the cleaned spelling names an unrelated directory, which Open must
+// neither create nor be stopped by.
+func TestOpenMakesNoDirectoryTheKernelDoesNotReach(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs symbolic links")
+	}
+	for _, tc := range []struct {
+		name string
+		// atCleaned is what stands at the cleaned spelling's directory.
+		atCleaned func(t *testing.T, p string)
+	}{
+		{name: "nothing", atCleaned: func(*testing.T, string) {}},
+		{name: "a regular file", atCleaned: func(t *testing.T, p string) {
+			if err := os.WriteFile(p, nil, 0o600); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := realTempDir(t)
+			for _, d := range []string{filepath.Join(dir, "a", "b"), filepath.Join(dir, "a", "state"), filepath.Join(dir, "x")} {
+				if err := os.MkdirAll(d, 0o700); err != nil {
+					t.Fatalf("mkdir: %v", err)
+				}
+			}
+			symlink(t, filepath.Join(dir, "a", "b"), filepath.Join(dir, "x", "link"))
+			cleaned := filepath.Join(dir, "x", "state")
+			tc.atCleaned(t, cleaned)
+			before := snapshotDir(t, filepath.Join(dir, "x"))
+
+			// Concatenated, since filepath.Join would clean the ".." away.
+			st, err := Open(context.Background(), dir+"/x/link/../state/field-docket.db")
+			if err != nil {
+				t.Fatalf("Open = %v, want the store served where the kernel leads", err)
+			}
+			if cerr := st.Close(); cerr != nil {
+				t.Errorf("close: %v", cerr)
+			}
+			if _, serr := os.Stat(filepath.Join(dir, "a", "state", "field-docket.db")); serr != nil {
+				t.Errorf("the store is not where the link and \"..\" lead: %v", serr)
+			}
+			if after := snapshotDir(t, filepath.Join(dir, "x")); !maps.Equal(before, after) {
+				t.Errorf("the directory the cleaned spelling names changed: before %v, after %v", before, after)
+			}
+		})
+	}
+}
+
+// TestOpenRefusesALastDotDotWhoseDirectoryIsMissing covers a store path that
+// ends in ".." under a directory that does not exist. Where it leads cannot be
+// known until that directory is made, as for a ".." earlier in the path, so it
+// is refused before anything is created.
+func TestOpenRefusesALastDotDotWhoseDirectoryIsMissing(t *testing.T) {
+	dir := realTempDir(t)
+	_, err := Open(context.Background(), dir+"/new/..")
+	if !errors.Is(err, ErrWALUnchecked) {
+		t.Errorf("Open = %v, want ErrWALUnchecked", err)
+	}
+	if _, serr := os.Lstat(filepath.Join(dir, "new")); !errors.Is(serr, os.ErrNotExist) {
+		t.Errorf("a directory was made before the refusal: %v", serr)
+	}
+}
+
+// TestStrandedWALNamesEveryFileUnambiguouslyThroughJSON covers a stranded
+// -wal in a directory whose name is not valid UTF-8. The refusal reaches the
+// caller as JSON text, which carries such a byte as U+FFFD, so a name printed
+// as it is would arrive as another name, perhaps another file's, in the very
+// sentence that says which files to copy before anything is changed.
+func TestStrandedWALNamesEveryFileUnambiguouslyThroughJSON(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("needs a file system that takes a name that is not valid UTF-8")
+	}
+	dir := filepath.Join(realTempDir(t), "docket\xff")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	db := filepath.Join(dir, "field-docket.db")
+	for name, content := range map[string]string{db: "", db + "-wal": "frames", db + "-shm": "index"} {
+		if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want []string
+	}{
+		{name: "stranded", err: StrandedWAL(db), want: []string{db, db + "-wal", db + "-shm"}},
+		{name: "unchecked", err: uncheckable(db, errors.New("cause")), want: []string{db}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.err == nil {
+				t.Fatal("no refusal")
+			}
+			wire, err := json.Marshal(tc.err.Error())
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			var got string
+			if uerr := json.Unmarshal(wire, &got); uerr != nil {
+				t.Fatalf("unmarshal: %v", uerr)
+			}
+			if strings.ContainsRune(got, utf8.RuneError) {
+				t.Errorf("a name arrives with U+FFFD in it, so as another name:\n%s", got)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(got, strconv.Quote(w)) {
+					t.Errorf("does not show %s escaped:\n%s", strconv.Quote(w), got)
+				}
+			}
+		})
+	}
+}
+
+// TestStrandedWALShowsTheCauseItCouldNotCheckUnambiguouslyThroughJSON covers a
+// store path that is a link to nothing, where the target's name is not valid
+// UTF-8. The refusal carries the error that stopped the check, which names the
+// target, and reaches the caller as JSON text, which carries such a byte as
+// U+FFFD. The cause is still reachable with errors.As, so a caller can tell
+// what failed.
+func TestStrandedWALShowsTheCauseItCouldNotCheckUnambiguouslyThroughJSON(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("needs a file system that takes a name that is not valid UTF-8")
+	}
+	dir := realTempDir(t)
+	link := filepath.Join(dir, "field-docket.db")
+	if err := os.Symlink(filepath.Join(dir, "gone\xff", "field-docket.db"), link); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	serr := StrandedWAL(link)
+	if !errors.Is(serr, ErrWALUnchecked) {
+		t.Fatalf("StrandedWAL = %v, want ErrWALUnchecked", serr)
+	}
+	var pe *fs.PathError
+	if !errors.As(serr, &pe) {
+		t.Errorf("the cause is not reachable as a *fs.PathError: %#v", serr)
+	}
+	wire, err := json.Marshal(serr.Error())
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var got string
+	if uerr := json.Unmarshal(wire, &got); uerr != nil {
+		t.Fatalf("unmarshal: %v", uerr)
+	}
+	if strings.ContainsRune(got, utf8.RuneError) {
+		t.Errorf("a name arrives with U+FFFD in it, so as another name:\n%s", got)
+	}
+	if !strings.Contains(got, `gone\xff`) {
+		t.Errorf("does not show the target's name escaped:\n%s", got)
+	}
 }

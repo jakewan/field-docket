@@ -1,11 +1,14 @@
 package store
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // TestUnsafeStoreErrorTellsTheOperatorWhatToDo covers the message an operator
@@ -100,7 +103,7 @@ func TestUnsafeStoreErrorDoesNotSuggestChmodOnASymlink(t *testing.T) {
 	}
 }
 
-func TestCheckPermissionsReportsLooseStoreFiles(t *testing.T) {
+func TestInspectPermissionsReportsLooseStoreFiles(t *testing.T) {
 	requirePOSIXModes(t)
 
 	cases := []struct {
@@ -177,7 +180,7 @@ func TestCheckPermissionsReportsLooseStoreFiles(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "field-docket.db")
+			path := filepath.Join(realTempDir(t), "field-docket.db")
 			if tc.heldOpen {
 				openStoreAt(t, path)
 			} else {
@@ -186,7 +189,7 @@ func TestCheckPermissionsReportsLooseStoreFiles(t *testing.T) {
 
 			want := tc.loosen(t, path)
 
-			issues, err := CheckPermissions(path)
+			issues, err := checkPermissions(path)
 			if err != nil {
 				t.Fatalf("check permissions: %v", err)
 			}
@@ -204,14 +207,14 @@ func TestCheckPermissionsReportsLooseStoreFiles(t *testing.T) {
 	}
 }
 
-// TestCheckPermissionsReportsASymlinkedSidecar covers the case os.Stat cannot
+// TestInspectPermissionsReportsASymlinkedSidecar covers the case os.Stat cannot
 // see: a sidecar replaced by a link reports the *target's* mode, so a link
 // pointing at a 0600 file passes while the real -wal contents sit wherever the
 // link leads. SQLite treats this as hostile too — it opens -shm with O_NOFOLLOW.
-func TestCheckPermissionsReportsASymlinkedSidecar(t *testing.T) {
+func TestInspectPermissionsReportsASymlinkedSidecar(t *testing.T) {
 	requirePOSIXModes(t)
 
-	dir := t.TempDir()
+	dir := realTempDir(t)
 	path := filepath.Join(dir, "field-docket.db")
 	closedStoreAt(t, path)
 
@@ -225,7 +228,7 @@ func TestCheckPermissionsReportsASymlinkedSidecar(t *testing.T) {
 		t.Fatalf("symlink sidecar: %v", err)
 	}
 
-	issues, err := CheckPermissions(path)
+	issues, err := checkPermissions(path)
 	if err != nil {
 		t.Fatalf("check permissions: %v", err)
 	}
@@ -237,19 +240,19 @@ func TestCheckPermissionsReportsASymlinkedSidecar(t *testing.T) {
 	}
 }
 
-// TestCheckPermissionsAcceptsASoundStore is the accept-case, and it is load
+// TestInspectPermissionsAcceptsASoundStore is the accept-case, and it is load
 // bearing in the opposite direction from the refusal table above: it exists so
 // that a later tightening of the bar — ownership, the ancestor chain, the
 // directory — cannot start refusing stores that must keep working without
 // turning a test red first.
-func TestCheckPermissionsAcceptsASoundStore(t *testing.T) {
+func TestInspectPermissionsAcceptsASoundStore(t *testing.T) {
 	requirePOSIXModes(t)
 
 	t.Run("store the server created itself", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "field-docket.db")
+		path := filepath.Join(realTempDir(t), "field-docket.db")
 		closedStoreAt(t, path)
 
-		issues, err := CheckPermissions(path)
+		issues, err := checkPermissions(path)
 		if err != nil {
 			t.Fatalf("check permissions: %v", err)
 		}
@@ -259,9 +262,9 @@ func TestCheckPermissionsAcceptsASoundStore(t *testing.T) {
 	})
 
 	t.Run("no store on disk yet", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "field-docket.db")
+		path := filepath.Join(realTempDir(t), "field-docket.db")
 
-		issues, err := CheckPermissions(path)
+		issues, err := checkPermissions(path)
 		if err != nil {
 			t.Fatalf("check permissions on an absent store: %v", err)
 		}
@@ -274,7 +277,7 @@ func TestCheckPermissionsAcceptsASoundStore(t *testing.T) {
 		// The operator may site the store anywhere, including a directory they
 		// did not create for it — a 0755 home directory is the ordinary case.
 		// The file's own mode is the boundary, so this must pass.
-		dir := filepath.Join(t.TempDir(), "sited")
+		dir := filepath.Join(realTempDir(t), "sited")
 		if err := os.Mkdir(dir, 0o755); err != nil {
 			t.Fatalf("create directory: %v", err)
 		}
@@ -282,7 +285,7 @@ func TestCheckPermissionsAcceptsASoundStore(t *testing.T) {
 		closedStoreAt(t, path)
 		chmod(t, dir, 0o755)
 
-		issues, err := CheckPermissions(path)
+		issues, err := checkPermissions(path)
 		if err != nil {
 			t.Fatalf("check permissions: %v", err)
 		}
@@ -290,4 +293,173 @@ func TestCheckPermissionsAcceptsASoundStore(t *testing.T) {
 			t.Errorf("reported %v for a directory the operator chose", issues)
 		}
 	})
+}
+
+// checkPermissions is InspectPermissions for a spec that asserts only on the
+// findings.
+func checkPermissions(path string) ([]PermissionIssue, error) {
+	_, issues, err := InspectPermissions(path)
+	return issues, err
+}
+
+// TestUnsafeStoreErrorPrintsNoEntryItCannotWrite covers a store path that is
+// not valid UTF-8, which a POSIX file name may be and a YAML config cannot
+// hold. Any entry printed for it would read back as another path, with U+FFFD
+// or another character where the invalid byte was, which may name a different
+// store, so the message offers no entry and says why. A path that genuinely
+// contains U+FFFD is offered one like any other.
+func TestUnsafeStoreErrorPrintsNoEntryItCannotWrite(t *testing.T) {
+	const offered = "under allow_unsafe_permissions in the config file"
+	for _, path := range []string{"/srv/docket\xff/field-docket.db", "/srv/docket\xff\t/field-docket.db"} {
+		for _, header := range []HeaderKind{HeaderMarked, HeaderEmpty, HeaderAbsent, HeaderUnmarked, HeaderUnknown} {
+			for _, issue := range []PermissionIssue{{Path: path, Mode: 0o644}, {Path: path + "-wal", Symlink: true}} {
+				msg := UnsafeStoreError(UnsafeStore{Path: path, Header: header, Issues: []PermissionIssue{issue}}).Error()
+				if strings.Contains(msg, offered) || strings.Contains(msg, "nor listing") || strings.Contains(msg, "so listing") {
+					t.Errorf("%q, header %v, %v: offers an entry YAML cannot hold:\n%s", path, header, issue, msg)
+				}
+				if !strings.Contains(msg, "not valid UTF-8") {
+					t.Errorf("%q, header %v, %v: does not say why no entry is offered:\n%s", path, header, issue, msg)
+				}
+			}
+		}
+	}
+
+	replaced := "/srv/docket\uFFFD/field-docket.db"
+	for _, header := range []HeaderKind{HeaderMarked, HeaderEmpty, HeaderAbsent, HeaderUnmarked, HeaderUnknown} {
+		msg := UnsafeStoreError(UnsafeStore{Path: replaced, Header: header, Issues: []PermissionIssue{
+			{Path: replaced, Mode: 0o644},
+		}}).Error()
+		if !strings.Contains(msg, offered) || strings.Contains(msg, "not valid UTF-8") {
+			t.Errorf("header %v: a path holding U+FFFD itself gets no entry:\n%s", header, msg)
+		}
+	}
+}
+
+// TestUnsafeStoreErrorPrintsNoCommandItCannotCarry covers a refusal naming a
+// file whose name is not valid UTF-8. The refusal reaches the operator as
+// JSON text, which carries such a byte as U+FFFD, so a pasted chmod or
+// snapshot command would act on another name, which may be another file. The
+// commands keep their shape with a placeholder for the path they cannot
+// carry, and say why. That holds where the store path itself is valid and
+// only the file a link leads to is not.
+func TestUnsafeStoreErrorPrintsNoCommandItCannotCarry(t *testing.T) {
+	const bad = "/srv/docket\xff/field-docket.db"
+	for _, tc := range []struct {
+		name, path, resolved string
+		// carried is a loose file whose name arrives intact, which still gets
+		// a chmod to paste.
+		carried string
+	}{
+		{name: "the store path", path: bad},
+		{name: "the file a valid link leads to", path: "/srv/linked.db", resolved: bad},
+		{name: "beside an intact loose file", path: bad, carried: "/srv/intact.db-wal"},
+	} {
+		for _, header := range []HeaderKind{HeaderMarked, HeaderEmpty, HeaderAbsent, HeaderUnmarked, HeaderUnknown} {
+			t.Run(tc.name+"/"+header.String(), func(t *testing.T) {
+				issues := []PermissionIssue{{Path: bad, Mode: 0o644}}
+				if tc.carried != "" {
+					issues = append(issues, PermissionIssue{Path: tc.carried, Mode: 0o644})
+				}
+				msg := UnsafeStoreError(UnsafeStore{Path: tc.path, Resolved: tc.resolved, Header: header, Issues: issues}).Error()
+				var chmods []string
+				for _, line := range strings.Split(msg, "\n") {
+					if strings.Contains(line, "chmod 0600") && strings.Contains(line, "\xff") {
+						t.Errorf("prints a chmod JSON cannot carry: %q", line)
+					}
+					if strings.HasPrefix(line, "    chmod") {
+						chmods = append(chmods, line)
+					}
+				}
+				// A command line holds only what a shell can run: a
+				// placeholder there would be read as a redirection.
+				for _, line := range chmods {
+					if strings.ContainsAny(line, "<>") {
+						t.Errorf("prints a command that cannot run: %q", line)
+					}
+				}
+				if tc.carried != "" && !slices.Contains(chmods, "    chmod 0600 "+tc.carried) {
+					t.Errorf("withholds the chmod for the intact file %s; command lines: %q", tc.carried, chmods)
+				}
+				if strings.Contains(msg, "--store "+shellQuote(bad)) {
+					t.Errorf("prints a snapshot command JSON cannot carry:\n%s", msg)
+				}
+				// Nor one with a placeholder for it, which a shell reads as
+				// a redirection, and which the operator cannot type.
+				if strings.Contains(msg, "--store <") {
+					t.Errorf("prints a snapshot command with a placeholder for the store path:\n%s", msg)
+				}
+				if strings.Contains(msg, "copy "+bad) {
+					t.Errorf("names a file to copy by a name JSON cannot carry:\n%s", msg)
+				}
+				if !strings.Contains(msg, "not valid UTF-8") {
+					t.Errorf("does not say why the path is left out:\n%s", msg)
+				}
+			})
+		}
+	}
+}
+
+// TestUnsafeStoreErrorShowsEveryCharacterOfTheEntry covers an exemption entry
+// for a store path holding a character that does not show on screen: a
+// zero-width space, a byte-order mark, a bidirectional override, a
+// non-breaking space. Printed as is, the entry looks like a path without it,
+// which the operator may then type instead; a bidirectional override can also
+// reorder how the line reads. Each is printed as an escape the config reads
+// back as the same character.
+func TestUnsafeStoreErrorShowsEveryCharacterOfTheEntry(t *testing.T) {
+	for _, name := range []string{"zero\u200bwidth", "bom\ufeff", "rtl\u202eoverride", "nb\u00a0sp", "soft\u00adhyphen", "line\u2028sep", "non\ufffechar"} {
+		t.Run(name, func(t *testing.T) {
+			path := "/srv/" + name + "/field-docket.db"
+			msg := UnsafeStoreError(UnsafeStore{Path: path, Header: HeaderMarked, Issues: []PermissionIssue{
+				{Path: path, Mode: 0o644},
+			}}).Error()
+			_, after, found := strings.Cut(msg, "list ")
+			entry, _, ok := strings.Cut(after, " under allow_unsafe_permissions")
+			if !found || !ok {
+				t.Fatalf("no exemption entry in the refusal:\n%s", msg)
+			}
+			if i := strings.IndexFunc(entry, func(r rune) bool { return !strconv.IsPrint(r) }); i >= 0 {
+				t.Errorf("the entry %q holds a character that does not show, at byte %d", entry, i)
+			}
+		})
+	}
+}
+
+// TestUnsafeStoreErrorNamesEveryFileUnambiguouslyThroughJSON covers a refusal
+// naming a file whose name is not valid UTF-8, reached through a store path
+// that is. The refusal reaches the caller as JSON text, which carries such a
+// byte as U+FFFD, so a name printed as it is would arrive as another name,
+// perhaps another file's — in the list of findings, in where the path leads,
+// and in the instruction to replace a link. Each such name is shown escaped,
+// and said to be.
+func TestUnsafeStoreErrorNamesEveryFileUnambiguouslyThroughJSON(t *testing.T) {
+	const db = "/srv/docket\xff/field-docket.db"
+	for _, tc := range []struct {
+		name  string
+		issue PermissionIssue
+	}{
+		{name: "a linked -shm", issue: PermissionIssue{Path: db + "-shm", Symlink: true}},
+		{name: "a loose -wal", issue: PermissionIssue{Path: db + "-wal", Mode: 0o644}},
+	} {
+		for _, header := range []HeaderKind{HeaderMarked, HeaderEmpty, HeaderAbsent, HeaderUnmarked, HeaderUnknown} {
+			t.Run(tc.name+"/"+header.String(), func(t *testing.T) {
+				msg := UnsafeStoreError(UnsafeStore{Path: "/srv/alias.db", Resolved: db, Header: header,
+					Issues: []PermissionIssue{tc.issue}}).Error()
+				wire, err := json.Marshal(msg)
+				if err != nil {
+					t.Fatalf("marshal: %v", err)
+				}
+				var got string
+				if uerr := json.Unmarshal(wire, &got); uerr != nil {
+					t.Fatalf("unmarshal: %v", uerr)
+				}
+				if strings.ContainsRune(got, utf8.RuneError) {
+					t.Errorf("a name arrives with U+FFFD in it, so as another name:\n%s", got)
+				}
+				if !strings.Contains(got, strconv.Quote(tc.issue.Path)) {
+					t.Errorf("does not show %s escaped:\n%s", strconv.Quote(tc.issue.Path), got)
+				}
+			})
+		}
+	}
 }

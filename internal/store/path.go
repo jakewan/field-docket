@@ -1,9 +1,12 @@
 package store
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 )
 
 // DefaultPath returns the store location under the XDG state directory.
@@ -24,4 +27,94 @@ func DefaultPath() (string, error) {
 		base = filepath.Join(home, ".local", "state")
 	}
 	return filepath.Join(base, "field-docket", "field-docket.db"), nil
+}
+
+// absolutePath makes path absolute so a refusal names files an operator
+// elsewhere can find. The working directory is prefixed rather than
+// filepath.Abs used, which would clean "a/.." lexically before the links are
+// resolved, when the kernel resolves ".." from wherever a link "a" points.
+func absolutePath(path string) (string, error) {
+	if filepath.IsAbs(path) {
+		return path, nil
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	return wd + string(filepath.Separator) + path, nil
+}
+
+// resolveDatabasePath names the database SQLite would open for path, through
+// any symbolic links. Where nothing is at path, the directory is resolved
+// instead, since the -wal SQLite would find is beside the file it would create
+// there; where the directory is missing too, there is nothing to find yet. A
+// link that leads nowhere is an error, and so refused.
+//
+// A missing directory is refused where the path holds a "..". With "new"
+// missing, "new/../link/../new" names nothing yet, but once "new" exists,
+// whoever makes it, the kernel follows "link" to wherever it leads, which may
+// already hold a docket or loose sidecars. Where the path would then lead cannot be known before the
+// directory is made, so no check made beforehand could judge the files it
+// names. Without a "..", making the missing directories leads only into the
+// new, empty ones.
+func resolveDatabasePath(path string) (string, error) {
+	_, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		dir, base := splitDir(path)
+		resolved, derr := filepath.EvalSymlinks(dir)
+		if errors.Is(derr, os.ErrNotExist) {
+			// The final component counts too: "new/.." leads wherever "new"
+			// turns out to be once it is made.
+			if slices.Contains(strings.FieldsFunc(path, isPathSeparator), "..") {
+				return "", fmt.Errorf("the directory of %s does not exist, and the path holds a \"..\", "+
+					"so where it leads cannot be known until the directory is made; create the directory "+
+					"first, or name the store without \"..\"", path)
+			}
+			return path, nil
+		}
+		if derr != nil {
+			return "", derr
+		}
+		return filepath.Join(resolved, base), nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(path)
+}
+
+// splitDir splits an absolute path at its last separator into the directory
+// and the final component, without cleaning. filepath.Dir cleans, and so
+// removes "a/.." before anything can follow the link "a", naming a directory
+// the kernel never reaches.
+func splitDir(path string) (dir, base string) {
+	// Either separator, since Windows takes "/" as well as "\\", and a path
+	// given with only "/" there would otherwise find none.
+	i := strings.LastIndexFunc(path, isPathSeparator)
+	dir, base = path[:i], path[i+1:]
+	// A file at the root leaves only the volume name: "" here, "C:" on
+	// Windows, which would name the working directory, not the root.
+	if dir == filepath.VolumeName(path) {
+		dir += string(filepath.Separator)
+	}
+	return dir, base
+}
+
+// isPathSeparator is os.IsPathSeparator for a rune, so "/" counts on Windows
+// as well as "\\".
+func isPathSeparator(r rune) bool {
+	return r < 0x80 && os.IsPathSeparator(uint8(r))
+}
+
+// resolvePath names the database SQLite would open for the store path, as an
+// absolute path through any symbolic links: the file whose -wal, -shm and
+// -journal sit beside it, and so the one an operator repairs or copies. A
+// link that leads nowhere is an error satisfying errors.Is(err,
+// os.ErrNotExist).
+func resolvePath(path string) (string, error) {
+	abs, err := absolutePath(path)
+	if err != nil {
+		return "", err
+	}
+	return resolveDatabasePath(abs)
 }

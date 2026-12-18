@@ -402,15 +402,15 @@ func open(ctx context.Context, path string, existing bool, opts []Option) (s *St
 //
 // created reports whether this call made the file, as opposed to finding one.
 func createStoreFile(path string) (created bool, err error) {
-	if merr := os.MkdirAll(filepath.Dir(path), 0o700); merr != nil {
+	// The directory as written, not as filepath.Dir would clean it: where a
+	// ".." follows a link, the cleaned spelling names a directory the kernel
+	// never reaches, which would be made, or would fail this open, for
+	// nothing. MkdirAll stats the path first, so a directory the kernel
+	// reaches is left alone; a path holding a ".." whose directory is missing
+	// never gets here, since StrandedWAL refuses it.
+	dir, _ := splitDir(path)
+	if merr := os.MkdirAll(dir, 0o700); merr != nil {
 		return false, fmt.Errorf("creating store directory: %w", merr)
-	}
-	// Making a directory can change where the path leads: a component that
-	// was missing now exists, and a link and ".." after it can then reach a
-	// -wal the first check could not see. So the check is made again before
-	// the file it would protect is created.
-	if serr := StrandedWAL(path); serr != nil {
-		return false, serr
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	switch {

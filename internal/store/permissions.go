@@ -5,14 +5,23 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/goccy/go-yaml"
 )
 
 // PermissionIssue names one store file reachable by someone other than its
 // owner. Symlink distinguishes the two ways that happens, because the remedy
 // differs: a loose mode is repaired with chmod, a replaced sidecar is not.
 type PermissionIssue struct {
+	// Path is the file's absolute path, through any links at the store path:
+	// the file SQLite uses and the operator repairs, which for a store path
+	// that is a link is not the one the operator named.
 	Path string
 
 	// Mode holds the file's permission bits, and is zero when Symlink is set —
@@ -26,9 +35,9 @@ type PermissionIssue struct {
 // String renders an issue for an operator-facing message.
 func (p PermissionIssue) String() string {
 	if p.Symlink {
-		return fmt.Sprintf("%s is a symbolic link", p.Path)
+		return fmt.Sprintf("%s is a symbolic link", ShowPath(p.Path))
 	}
-	return fmt.Sprintf("%s has mode %04o", p.Path, p.Mode.Perm())
+	return fmt.Sprintf("%s has mode %04o", ShowPath(p.Path), p.Mode.Perm())
 }
 
 // UnsafeStore is a store path whose files are reachable beyond their owner,
@@ -42,6 +51,11 @@ type UnsafeStore struct {
 
 	// HeaderErr is why the header could not be read, for HeaderUnknown.
 	HeaderErr error
+
+	// Resolved is the database InspectPermissions named alongside the
+	// issues, which are beside it, or empty where it named none. Where it is
+	// not Path the message says so.
+	Resolved string
 
 	// PathAdvice tells the operator how to check that Path is the store they
 	// meant, in the terms of whatever named it, as a clause beginning with a
@@ -97,18 +111,19 @@ func UnsafeStoreError(u UnsafeStore) error {
 	}
 	b.WriteString(DescribeIssues(u.Issues))
 	b.WriteString(".")
+	b.WriteString(PathBridge(u.Path, u.Resolved))
 
 	switch u.Header {
 	case HeaderEmpty:
 		b.WriteString(" The file is empty; a store made from it would keep this mode, and so would the " +
 			"-wal and -shm files beside it.")
 		writeRepair(&b, u.Issues, repairLead)
-		b.WriteString(exemptNotYetAStore)
+		b.WriteString(exemptNotYetAStore(u.Path, u.Issues))
 		return errors.New(b.String())
 	case HeaderAbsent:
 		b.WriteString(" There is no database at the path itself, only these files beside it.")
 		writeRepair(&b, u.Issues, repairLead)
-		b.WriteString(exemptNotYetAStore)
+		b.WriteString(exemptNotYetAStore(u.Path, u.Issues))
 		return errors.New(b.String())
 	case HeaderUnmarked:
 		fmt.Fprintf(&b, " Its header does not carry field-docket's application ID. A docket can lack it here: "+
@@ -146,10 +161,46 @@ func UnsafeStoreError(u UnsafeStore) error {
 	// one opens the store, which creates its -wal/-shm sidecars beside it, and
 	// on a docket written by an older build would bring the schema forward. An
 	// operator wanting an unaltered image should copy the files first.
-	fmt.Fprintf(&b, "To copy the docket before touching it, copy the database and any "+
-		"-wal/-shm files beside it; `field-docket snapshot --store %s <destination>` also works, "+
-		"but it opens the docket to do so. To keep using this docket as it is, list its path under "+
-		"allow_unsafe_permissions in the config file.", shellQuote(u.Path))
+	//
+	// The exemption names the path to list because allowlisted matches entries
+	// against the store path as given, never through its links, while the
+	// issues above name resolved files; an entry copied from those would never
+	// match a store reached through a link.
+	database := "the database"
+	if LeadsElsewhere(u.Path, u.Resolved) && intact(u.Resolved) {
+		database = u.Resolved
+	}
+	//
+	// Both the snapshot and the exemption go through SQLite's open, which
+	// opens its sidecars with O_NOFOLLOW (unixOpen, and the -shm open), so
+	// neither is offered as working while one is a symbolic link. A linked
+	// -journal can stop the open too (hasHotJournal): on a database with
+	// pages, where what it leads to is a non-empty file or anything but a
+	// regular file, SQLite takes it as a journal to roll back and cannot open
+	// it through the link. It passes over a link to an empty file or to
+	// nothing, and on a database with no pages deletes the link instead.
+	// TestSnapshotFailsThroughALinkedSidecar pins the failing cases; were they
+	// to stop failing, the refusal would only be withholding remedies that work.
+	fmt.Fprintf(&b, "To copy the docket before touching it, copy %s and any -wal/-shm/-journal files beside it", database)
+	switch {
+	// A store path that cannot be listed is one this message cannot carry
+	// intact either, so the snapshot is named without a command to paste.
+	case blocksOpen(u.Issues) && !listable(u.Path):
+		fmt.Fprintf(&b, ". SQLite cannot be relied on to open a docket while a sidecar is a symbolic link, so "+
+			"`field-docket snapshot`, run with --store naming this store, cannot be relied on until each link "+
+			"named above is replaced. %s", unlistable)
+	case blocksOpen(u.Issues):
+		fmt.Fprintf(&b, ". SQLite cannot be relied on to open a docket while a sidecar is a symbolic link, so neither "+
+			"`field-docket snapshot --store %s <destination>` nor listing %s under allow_unsafe_permissions "+
+			"can be relied on until each link named above is replaced.", shellQuote(u.Path), configEntry(u.Path))
+	case !listable(u.Path):
+		fmt.Fprintf(&b, "; `field-docket snapshot`, run with --store naming this store, also works, "+
+			"but it opens the docket to do so. %s", unlistable)
+	default:
+		fmt.Fprintf(&b, "; `field-docket snapshot --store %s <destination>` also works, "+
+			"but it opens the docket to do so. To keep using this docket as it is, list %s under "+
+			"allow_unsafe_permissions in the config file.", shellQuote(u.Path), configEntry(u.Path))
+	}
 
 	return errors.New(b.String())
 }
@@ -162,10 +213,100 @@ const (
 	repairLeadIfADocket = " If it is a docket, repair its permissions and start again with:"
 )
 
+// listable reports whether path can be listed under allow_unsafe_permissions
+// at all. A POSIX file name need not be valid UTF-8, but a YAML config file
+// cannot hold anything else, so any entry printed for such a path would read
+// back as another one, with U+FFFD or another character where an invalid
+// byte was: an entry that could exempt a different store while this one
+// stays refused. Such a path is offered no entry.
+func listable(path string) bool {
+	return intact(path)
+}
+
+// unlistable stands in for the exemption where the store path is not
+// listable.
+const unlistable = "This store path is not valid UTF-8, which a YAML config file cannot hold, so it cannot be " +
+	"listed under allow_unsafe_permissions; repair the permissions instead, or move the store to a path that " +
+	"is valid UTF-8."
+
 // exemptNotYetAStore offers the exemption where no docket is at the path yet,
 // so there is no record whose integrity the exemption would be vouching for.
-const exemptNotYetAStore = "To serve a store at this path with these permissions, list its path under " +
-	"allow_unsafe_permissions in the config file."
+//
+// Serving such a store still goes through SQLite's open, so where a sidecar
+// is a symbolic link the exemption is not offered as working.
+func exemptNotYetAStore(path string, issues []PermissionIssue) string {
+	if !listable(path) {
+		return unlistable
+	}
+	if blocksOpen(issues) {
+		return "SQLite cannot be relied on to open a store while a sidecar is a symbolic link, so listing " + configEntry(path) +
+			" under allow_unsafe_permissions cannot be relied on to serve it until each link named above is replaced."
+	}
+	return "To serve a store at this path with these permissions, list " + configEntry(path) + " under " +
+		"allow_unsafe_permissions in the config file."
+}
+
+// configEntry writes path as it is to be pasted into the config's list, so
+// that it reads back as path: bare where it can be, quoted where YAML would
+// take part of it for syntax, such as a ": " or a " #". It is rendered by the
+// library the config is read with, so the two agree on what needs quoting —
+// except a character that does not show, which goccy/go-yaml's IsNeedQuoted
+// does not test for. A control character breaks the entry: a tab is left
+// bare, where after a ":" the config reads a mapping, and a line break turns
+// the value into a block scalar that cannot be pasted as one list entry. One
+// that is not a control character, such as a zero-width space or a
+// bidirectional override, reads back intact but cannot be seen, so the entry
+// looks like a path without it, and an override can reorder the line. A path
+// holding any of them is written double-quoted with Go's escapes, \x, \u and
+// \U among them, which YAML's double-quoted style shares. path must be valid
+// UTF-8 (listable).
+func configEntry(path string) string {
+	if strings.ContainsFunc(path, func(r rune) bool { return !strconv.IsPrint(r) }) {
+		return strconv.Quote(path)
+	}
+	out, err := yaml.Marshal(path)
+	if err != nil {
+		return path
+	}
+	return strings.TrimSuffix(string(out), "\n")
+}
+
+// PathBridge is the sentence a refusal adds after naming permission issues,
+// saying where the store path leads, for a path that leads elsewhere through
+// a link; otherwise it is empty. path is the store path as the refusal names
+// it, and resolved the database InspectPermissions named, empty for none.
+//
+// Without it, an operator who named a link reads a list of files they never
+// typed, and the copy they make by the name they know takes the link's target
+// but none of the sidecars beside it.
+func PathBridge(path, resolved string) string {
+	if !LeadsElsewhere(path, resolved) {
+		return ""
+	}
+	return " The store path leads to " + ShowPath(resolved) + " and these are its files."
+}
+
+// LeadsElsewhere reports whether the store path names its files through a
+// link, so the files SQLite uses for it are not beside the path as written.
+// Compared after cleaning, since "a/./b" names the same file with no link
+// involved — but only where the path has no "..", which the kernel takes from
+// wherever a link before it leads: "alias/../x.db" can clean to the resolved
+// file while its sidecars, spelled that way, are beside another one.
+func LeadsElsewhere(path, resolved string) bool {
+	if resolved == "" {
+		return false
+	}
+	if !slices.Contains(strings.Split(filepath.ToSlash(path), "/"), "..") {
+		path = filepath.Clean(path)
+	}
+	return path != resolved
+}
+
+// blocksOpen reports whether a sidecar among issues has been replaced by a
+// symbolic link. Only a sidecar is ever reported as one.
+func blocksOpen(issues []PermissionIssue) bool {
+	return slices.ContainsFunc(issues, func(issue PermissionIssue) bool { return issue.Symlink })
+}
 
 // DescribeIssues renders issues for an operator-facing message, one clause
 // each, so every message naming them names them the same way.
@@ -177,17 +318,65 @@ func DescribeIssues(issues []PermissionIssue) string {
 	return strings.Join(parts, "; ")
 }
 
+// ShowPath is path as a refusal names it: as it is where it is intact, and
+// otherwise written with Go's escapes and said to be, so that a byte the
+// message cannot carry arrives as an escape rather than as U+FFFD, which would
+// make it another name, perhaps another file's. It is for printing only: a
+// path compared, listed or opened stays as it is.
+func ShowPath(path string) string {
+	if intact(path) {
+		return path
+	}
+	return strconv.Quote(path) + " (escaped, since the name is not valid UTF-8)"
+}
+
+// ShowText is the text of an error a refusal carries, such as one from the
+// file system, which can name a file anywhere in it: as it is where it is
+// valid UTF-8, and otherwise with each byte that is not written as \xNN and
+// said to be, for the reason ShowPath gives.
+func ShowText(text string) string {
+	if utf8.ValidString(text) {
+		return text
+	}
+	var b strings.Builder
+	for len(text) > 0 {
+		r, size := utf8.DecodeRuneInString(text)
+		if r == utf8.RuneError && size == 1 {
+			fmt.Fprintf(&b, "\\x%02x", text[0])
+		} else {
+			b.WriteString(text[:size])
+		}
+		text = text[size:]
+	}
+	return b.String() + " (escaped: each byte that is not valid UTF-8 is written as \\xNN)"
+}
+
+// intact reports whether path reaches the operator as it is. A refusal
+// travels to the calling agent as JSON text, and encoding/json carries a byte
+// that is not valid UTF-8 as U+FFFD, so a command naming such a path would act
+// on another name, which may be another file. Such a path is never put in a
+// command to paste.
+func intact(path string) bool {
+	return utf8.ValidString(path)
+}
+
 // writeRepair appends the remedy for issues: one chmod for every file whose
 // mode is loose, and a note for each symbolic link, which chmod must not touch.
+// A loose file that is not intact is left out of the chmod and said to need
+// repairing by hand, so the command holds only what it can carry.
 func writeRepair(b *strings.Builder, issues []PermissionIssue, lead string) {
 	var repair []string
 	var links []string
+	withheld := false
 	for _, issue := range issues {
-		if issue.Symlink {
+		switch {
+		case issue.Symlink:
 			links = append(links, issue.Path)
-			continue
+		case !intact(issue.Path):
+			withheld = true
+		default:
+			repair = append(repair, shellQuote(issue.Path))
 		}
-		repair = append(repair, shellQuote(issue.Path))
 	}
 
 	// One command, ending the sentence before the paths so no punctuation abuts
@@ -197,9 +386,22 @@ func writeRepair(b *strings.Builder, issues []PermissionIssue, lead string) {
 	if len(repair) > 0 {
 		fmt.Fprintf(b, "%s\n    chmod 0600 %s\n", lead, strings.Join(repair, " "))
 	}
+	if withheld {
+		hedge := "Give"
+		if lead == repairLeadIfADocket {
+			hedge = "If it is a docket, give"
+		}
+		also := ""
+		if len(repair) > 0 {
+			also = " as well"
+		}
+		fmt.Fprintf(b, " %s mode 0600 by hand%s to each loose file named above whose name is not valid UTF-8, "+
+			"then start again: this message cannot carry such a name intact, so none is printed in a command to paste.\n",
+			hedge, also)
+	}
 	for _, link := range links {
 		fmt.Fprintf(b, " %s is a symbolic link and needs replacing by hand with the file it "+
-			"stands in for; changing its mode would affect whatever it points at instead.\n", link)
+			"stands in for; changing its mode would affect whatever it points at instead.\n", ShowPath(link))
 	}
 }
 
@@ -216,9 +418,29 @@ func shellQuote(path string) string {
 	return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
 }
 
-// CheckPermissions reports the files of the store at path that are reachable
-// beyond their owner: the database itself and, when they exist, its -wal and
-// -shm sidecars.
+// InspectPermissions reports the files of the store at path that are
+// reachable beyond their owner: the database itself and, when they exist, its
+// -wal, -shm and -journal sidecars. It also names the database the path led
+// to when they were inspected, which the findings are beside: "" for a link
+// that leads nowhere and on Windows, where nothing is inspected, and the
+// path as given, made absolute, where no directory is there yet. A refusal that says where the
+// path leads takes it from here rather than resolving the path again, since a
+// link pointed elsewhere in between would have it name one file and list
+// another's findings.
+//
+// Those are the files beside the database the path resolves to, through any
+// symbolic links, because SQLite resolves the path before it names its
+// sidecars; the findings name them by that resolved absolute path, since they
+// are the files the operator repairs. Files beside a link at the store path
+// are not inspected: the SQLite field-docket runs never opens them, so a
+// loose one there does not refuse a store whose own files are sound. One may
+// still hint that something outside this program has been at work nearby —
+// an sqlite3 build that does not resolve links would leave its -journal
+// there — and that hint is given up for not refusing sound stores. A link
+// that leads nowhere has no files to judge and reports nothing; the caller
+// refuses that path on its own account before anything opens it. A path
+// holding a ".." whose directory is missing is an error, since where it leads
+// cannot be known until the directory is made; StrandedWAL refuses it too.
 //
 // An error comes back with the findings made before it, so a caller that can
 // act without the rest still reports what was found.
@@ -244,9 +466,17 @@ func shellQuote(path string) string {
 // the platform — it is what keeps `go install` on Windows from producing a tool
 // that refuses every store on a fresh run. The confidentiality boundary this
 // package rests on does not exist there; the README says so under "Platforms".
-func CheckPermissions(path string) ([]PermissionIssue, error) {
+func InspectPermissions(path string) (database string, issues []PermissionIssue, err error) {
 	if runtime.GOOS == "windows" {
-		return nil, nil
+		return "", nil, nil
+	}
+
+	db, err := resolvePath(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil, nil
+	}
+	if err != nil {
+		return "", nil, fmt.Errorf("inspecting %s: %w", path, err)
 	}
 
 	// -journal belongs here even though this server never produces one: it runs
@@ -254,39 +484,34 @@ func CheckPermissions(path string) ([]PermissionIssue, error) {
 	// the files, and an out-of-band sqlite3 session in the default rollback mode
 	// leaves a -journal holding page images of the store's contents. Keep the
 	// database first — the sidecar branch below is keyed on position.
-	issues := make([]PermissionIssue, 0, 4)
-	for i, p := range []string{path, path + "-wal", path + "-shm", path + "-journal"} {
+	issues = make([]PermissionIssue, 0, 4)
+	for i, p := range []string{db, db + "-wal", db + "-shm", db + "-journal"} {
 		// Lstat, not Stat, for the sidecars: a sidecar replaced by a link
 		// reports its target's mode, so following the link would clear a store
 		// whose -wal contents live wherever the link leads. SQLite guards the
-		// same case, opening -shm with O_NOFOLLOW. The database itself is
-		// followed, since pointing it at another path is an operator's choice.
-		isSidecar := i > 0
-		info, err := os.Lstat(p)
+		// same case, opening -shm with O_NOFOLLOW. The database was resolved
+		// through its links above, since pointing the store path at another
+		// file is an operator's choice; Stat still follows one, which is
+		// there only if the path was relinked since.
+		stat := os.Lstat
+		if i == 0 {
+			stat = os.Stat
+		}
+		info, err := stat(p)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
-			return issues, fmt.Errorf("inspecting %s: %w", p, err)
+			return db, issues, fmt.Errorf("inspecting %s: %w", p, err)
 		}
 
 		if info.Mode()&os.ModeSymlink != 0 {
-			if isSidecar {
-				issues = append(issues, PermissionIssue{Path: p, Symlink: true})
-				continue
-			}
-			info, err = os.Stat(p)
-			if err != nil {
-				if errors.Is(err, os.ErrNotExist) {
-					continue
-				}
-				return issues, fmt.Errorf("inspecting %s: %w", p, err)
-			}
+			issues = append(issues, PermissionIssue{Path: p, Symlink: true})
+			continue
 		}
-
 		if perm := info.Mode().Perm(); perm&0o077 != 0 {
 			issues = append(issues, PermissionIssue{Path: p, Mode: perm})
 		}
 	}
-	return issues, nil
+	return db, issues, nil
 }

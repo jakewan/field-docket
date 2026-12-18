@@ -13,6 +13,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/jakewan/field-docket/internal/config"
@@ -115,15 +116,15 @@ const (
 // leave that docket unexamined.
 func (t storeTarget) notAStoreError(cause error, refusing string) error {
 	return fmt.Errorf("the store path %s (%s) holds a file %s (%w); no schema or application ID was written to it; %s.%s",
-		displayPath(t.path), t.origin(), refusing, cause, t.pathAdvice(), t.permissionNote())
+		shownPath(t.path), t.origin(), refusing, cause, t.pathAdvice(), t.permissionNote())
 }
 
 // strandedError explains a store path whose -wal opening would delete, or
-// whose files could not be inspected to rule that out. The wording is the same
-// on both entry points, since neither opens the store.
+// whose files could not be inspected to rule that out. The wording is the
+// same on both entry points, since neither opens the store.
 func (t storeTarget) strandedError(cause error) error {
 	return fmt.Errorf("the store path %s (%s) is not opened: %w.%s",
-		displayPath(t.path), t.origin(), cause, t.permissionNote())
+		shownPath(t.path), t.origin(), cause, t.permissionNote())
 }
 
 // permissionNote carries the permission findings into a refusal that stands
@@ -132,13 +133,13 @@ func (t storeTarget) strandedError(cause error) error {
 func (t storeTarget) permissionNote() string {
 	note := ""
 	if t.permErr != nil {
-		note = fmt.Sprintf(" Its permissions could not all be checked (%v).", t.permErr)
+		note = fmt.Sprintf(" Its permissions could not all be checked (%s).", store.ShowText(t.permErr.Error()))
 	}
 	if len(t.issues) > 0 {
 		note += " Its files are also reachable by more than their owner: " + store.DescribeIssues(t.issues) +
 			"; field-docket creates a store 0600 and never loosens a mode, so a looser one traces to something " +
 			"outside it, and if this path is where your docket was, something outside field-docket replaced or " +
-			"altered this file."
+			"altered this file." + store.PathBridge(displayPath(t.path), t.resolved)
 	}
 	return note
 }
@@ -150,7 +151,7 @@ func (t storeTarget) pathAdvice() string {
 	case sourceFlag:
 		return "check that --store names the store you meant"
 	case sourceConfig:
-		return "check that the store in the config at " + displayPath(t.configPath) + " names the store you meant"
+		return "check that the store in the config at " + shownPath(t.configPath) + " names the store you meant"
 	}
 	return "name the store you meant with --store or with store: in the config, since nothing named one and this is the default location"
 }
@@ -217,6 +218,11 @@ type storeTarget struct {
 	// header had already refused the file.
 	issues  []store.PermissionIssue
 	permErr error
+
+	// resolved is the database the store path led to when its files were
+	// inspected, which the issues name files beside, or empty where none was.
+	// A refusal naming the issues says where that is.
+	resolved string
 }
 
 // refusal is why the store must not be opened, or nil when it may be.
@@ -240,11 +246,11 @@ func (t storeTarget) origin() string {
 	case t.source == sourceFlag:
 		return "named by --store"
 	case t.source == sourceConfig:
-		return "named by the config at " + displayPath(t.configPath)
+		return "named by the config at " + shownPath(t.configPath)
 	case t.configFound:
-		return "the default location; the config at " + displayPath(t.configPath) + " names no store"
+		return "the default location; the config at " + shownPath(t.configPath) + " names no store"
 	default:
-		return "the default location; there is no config file at " + displayPath(t.configPath)
+		return "the default location; there is no config file at " + shownPath(t.configPath)
 	}
 }
 
@@ -268,6 +274,13 @@ func displayPath(p string) string {
 		return wd + string(filepath.Separator) + p
 	}
 	return p
+}
+
+// shownPath is displayPath as a refusal prints it, escaped where the name is
+// not valid UTF-8 (store.ShowPath). Only for text: a path compared or passed on
+// takes displayPath, since an escaped one names nothing.
+func shownPath(p string) string {
+	return store.ShowPath(displayPath(p))
 }
 
 // report is the startup line naming the store and where its path came from.
@@ -370,14 +383,21 @@ func resolveStore(ctx context.Context, flags storeFlags) (storeTarget, error) {
 	// inspection that stops short changes nothing about it and is reported
 	// with it. For any other file it leaves the modes unknown, which is no
 	// basis to serve it.
-	issues, err := store.CheckPermissions(target.path)
+	// Where the -wal guard could not inspect the files either, the refusal
+	// already says so, and the permission check failing on the same path is
+	// not reported as a second fault: both resolve the path the same way, so
+	// it is commonly one cause, and the store stays refused whatever the
+	// other was.
+	database, issues, err := store.InspectPermissions(target.path)
 	if err != nil {
 		if !refused {
 			return storeTarget{}, err
 		}
-		target.permErr = err
+		if !errors.Is(target.stranded, store.ErrWALUnchecked) {
+			target.permErr = err
+		}
 	}
-	target.issues = issues
+	target.issues, target.resolved = issues, database
 	// The exemption says a store's loose modes are acceptable, which is no
 	// reason to serve a file refused for something else, so it is not
 	// consulted for one.
@@ -392,6 +412,7 @@ func resolveStore(ctx context.Context, flags storeFlags) (storeTarget, error) {
 	if !exempt {
 		target.unusable = store.UnsafeStoreError(store.UnsafeStore{
 			Path:       displayPath(target.path),
+			Resolved:   target.resolved,
 			Header:     target.header,
 			HeaderErr:  target.headerErr,
 			PathAdvice: target.pathAdvice(),
@@ -406,13 +427,13 @@ func resolveStore(ctx context.Context, flags storeFlags) (storeTarget, error) {
 // operator believes is in place: one missing its store line, or one the
 // client reads from a different location than the operator's shell does.
 func unnamedStoreError(t storeTarget) error {
-	looked := "the config at " + displayPath(t.configPath) + " sets no store"
+	looked := "the config at " + shownPath(t.configPath) + " sets no store"
 	if !t.configFound {
-		looked = "there is no config file at " + displayPath(t.configPath)
+		looked = "there is no config file at " + shownPath(t.configPath)
 	}
 	fallback := "the default store"
 	if t.path != "" {
-		fallback += " " + displayPath(t.path)
+		fallback += " " + shownPath(t.path)
 	}
 	return fmt.Errorf("--require-store is set, but nothing names the store: --store was not passed and %s, "+
 		"so it would fall back to %s; name the store with store: in the config or with --store",
@@ -428,20 +449,21 @@ func unnamedStoreError(t storeTarget) error {
 // spelling against an absolute one, silently. That is the worst way for the one
 // mechanism that exists for when this guard is wrong to break.
 //
-// Resolved to absolute (which also cleans) but not through symbolic links: a
-// store reached by a link would still need its own entry. Following links would
-// mean failing on a path that does not resolve, which is a new way for the
-// escape hatch to stop working in exchange for a case nothing has asked for.
+// Compared through exemptionKey, which makes each spelling absolute without
+// following the link the store path names: a store reached by a link still
+// needs its own entry. Following that link would mean failing on a path that
+// does not resolve, which is a new way for the escape hatch to stop working in
+// exchange for a case nothing has asked for.
 func allowlisted(path string, entries []string) (bool, error) {
 	if len(entries) == 0 {
 		return false, nil
 	}
-	want, err := filepath.Abs(path)
+	want, err := exemptionKey(path)
 	if err != nil {
 		return false, fmt.Errorf("resolving store path %s: %w", path, err)
 	}
 	for _, entry := range entries {
-		got, aerr := filepath.Abs(entry)
+		got, aerr := exemptionKey(entry)
 		if aerr != nil {
 			return false, fmt.Errorf("resolving allow_unsafe_permissions entry %s: %w", entry, aerr)
 		}
@@ -450,6 +472,37 @@ func allowlisted(path string, entries []string) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// exemptionKey is the spelling allowlisted compares: absolute, and cleaned
+// wherever cleaning names the same file the kernel reaches. Cleaning removes
+// "alias/.." lexically, but the kernel takes the ".." from wherever a link
+// "alias" leads, so there the cleaned spelling can name another docket, whose
+// entry would then exempt this one. A path holding a ".." is cleaned only
+// where its directory resolves to the same place spelled either way; where it
+// does not, or cannot be resolved, it is compared as written, made absolute
+// as displayPath prints it, so the entry a refusal names still matches.
+func exemptionKey(p string) (string, error) {
+	if !slices.Contains(strings.Split(filepath.ToSlash(p), "/"), "..") {
+		return filepath.Abs(p)
+	}
+	raw := p
+	if !filepath.IsAbs(raw) {
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		raw = wd + string(filepath.Separator) + p
+	}
+	// Split at the last separator rather than with filepath.Dir, which would
+	// clean the ".." away before it could be compared.
+	dir := raw[:strings.LastIndexFunc(raw, func(r rune) bool { return r < 0x80 && os.IsPathSeparator(uint8(r)) })+1]
+	asWritten, werr := filepath.EvalSymlinks(dir)
+	cleaned, cerr := filepath.EvalSymlinks(filepath.Clean(dir))
+	if werr == nil && cerr == nil && asWritten == cleaned {
+		return filepath.Clean(raw), nil
+	}
+	return raw, nil
 }
 
 // runSnapshot writes a consistent copy of the store to the given destination.
@@ -531,13 +584,19 @@ func runSnapshot(ctx context.Context, args []string) error {
 	// well be a docket, but not the record and the copy that only an open that
 	// succeeded shows; the open's own error, returned after it, says why.
 	if target.unusable != nil {
+		// Through a link the loose files are beside the file it leads to, so
+		// the warning names that file too, as the served refusal does.
+		subject := target.path
+		if store.LeadsElsewhere(displayPath(target.path), target.resolved) {
+			subject = fmt.Sprintf("%s, which leads to %s,", target.path, target.resolved)
+		}
 		if err != nil {
 			log.Printf("field-docket snapshot: %s is reachable by more than its owner, and it could not be opened; "+
-				"no copy was taken", target.path)
+				"no copy was taken", subject)
 		} else {
 			log.Printf("field-docket snapshot: %s is reachable by more than its owner, "+
 				"so the record it holds may have been modified; this copy is consistent but not untouched: taking it opens the docket",
-				target.path)
+				subject)
 		}
 	}
 	if err != nil {
