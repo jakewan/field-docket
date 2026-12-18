@@ -138,11 +138,11 @@ func resolvePath(path string) (string, error) {
 // The permission check and this match share one resolver. Were it to drift
 // from the one SQLite uses, the check would judge files SQLite does not open
 // and this would match that same file, so the exemption would add nothing
-// wrong of its own. The drift is caught by the specs that pin where SQLite
-// takes a link and a ".." after one, against the files the store's own checks
-// expect: TestOpeningThroughALinkKeepsTheSidecarsBesideItsTarget for a link to
-// the database, TestOpenMakesNoDirectoryTheKernelDoesNotReach for a ".." after
-// a directory link.
+// wrong of its own. Each side of that drift is pinned to the kernel's
+// reading of a link and of a ".." after one: SQLite's by
+// TestOpeningThroughALinkKeepsTheSidecarsBesideItsTarget and
+// TestOpenMakesNoDirectoryTheKernelDoesNotReach, the resolver's by
+// TestInspectPermissionsResolvesLinksAnywhereInTheStorePath.
 func Exempts(database string, entries []string) bool {
 	for _, entry := range entries {
 		resolved, err := resolvePath(entry)
