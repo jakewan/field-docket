@@ -124,8 +124,8 @@ func resolvePath(path string) (string, error) {
 // is resolved the same way, so an entry and a store path match when they lead
 // to the same database, whatever links or ".." either is spelled through:
 // cleaning a spelling as text would take a ".." from the wrong directory, and
-// could name another docket. git's safe.directory resolves both sides of its
-// comparison the same way, for the same reason.
+// could name another docket. git's safe.directory likewise resolves both
+// sides of its comparison through their links before comparing.
 //
 // An entry that cannot be resolved here, such as a link that leads nowhere,
 // exempts nothing and is no error. One config may be shared across machines,
@@ -138,8 +138,11 @@ func resolvePath(path string) (string, error) {
 // The permission check and this match share one resolver. Were it to drift
 // from the one SQLite uses, the check would judge files SQLite does not open
 // and this would match that same file, so the exemption would add nothing
-// wrong of its own; TestOpeningThroughALinkKeepsTheSidecarsBesideItsTarget is
-// what catches the drift.
+// wrong of its own. The drift is caught by the specs that pin where SQLite
+// takes a link and a ".." after one, against the files the store's own checks
+// expect: TestOpeningThroughALinkKeepsTheSidecarsBesideItsTarget for a link to
+// the database, TestOpenMakesNoDirectoryTheKernelDoesNotReach for a ".." after
+// a directory link.
 func Exempts(database string, entries []string) bool {
 	for _, entry := range entries {
 		resolved, err := resolvePath(entry)

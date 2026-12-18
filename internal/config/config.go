@@ -180,8 +180,8 @@ func ExpandTilde(path, field string) (string, error) {
 // lexically, but the kernel takes that ".." from wherever the link "alias"
 // leads, so a cleaned entry can name another docket and exempt it. The store
 // path keeps ExpandTilde's cleaning, since changing it would move an existing
-// config onto another docket; an entry only decides what is exempt, so
-// keeping it as written can only make it match less.
+// config onto another docket; an entry is matched by the docket it resolves
+// to, so keeping it as written makes it name the docket the kernel reaches.
 func expandTildeAsWritten(path, field string) (string, error) {
 	if path != "~" && !strings.HasPrefix(path, "~/") {
 		return path, nil

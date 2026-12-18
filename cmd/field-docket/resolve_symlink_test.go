@@ -51,10 +51,11 @@ func loosenedLinkedStore(t *testing.T) (link, target string) {
 // TestResolveStoreRefusesALinkedStoreByTheFilesItLeadsTo covers the refusal an
 // operator reads for a store path that is a symbolic link. The repair has to
 // land on the files SQLite uses, beside the target; the snapshot takes the
-// store path as the operator gave it, since a snapshot run with another
-// --store would copy another docket; the exemption names the target, the
-// docket the operator was shown; and the message says where that path leads,
-// so the operator can tell why the files it names are not the ones they typed.
+// store path as the operator gave it, since a snapshot run without --store
+// would copy whichever store the config names; the exemption names the
+// target, the docket the operator was shown; and the message says where that
+// path leads, so the operator can tell why the files it names are not the
+// ones they typed.
 func TestResolveStoreRefusesALinkedStoreByTheFilesItLeadsTo(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("file mode bits are synthesised on Windows")
@@ -358,7 +359,7 @@ func TestSnapshotFailsThroughALinkedSidecar(t *testing.T) {
 // that ".." from wherever the link leads, so "state/alias/../docket.db" names
 // a docket under the link's target, not "state/docket.db"; an entry for the
 // latter is another docket's, and must leave this one refused, while the
-// spelling the refusal names exempts it.
+// spelling itself, or the docket it reaches, exempts it.
 func TestResolveStoreExemptsOnlyTheDocketAParentTraversalReaches(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("needs symbolic links")

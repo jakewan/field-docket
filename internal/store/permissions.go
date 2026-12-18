@@ -224,8 +224,9 @@ func listable(path string) bool {
 	return intact(path)
 }
 
-// unlistable stands in for the exemption where the store path is not
-// listable.
+// unlistable stands in for the exemption where no entry can be offered: the
+// store path is not listable, and the database it leads to cannot be offered
+// in its place (exemptionEntry).
 const unlistable = "This store path is not valid UTF-8, which a YAML config file cannot hold, so it cannot be " +
 	"listed under allow_unsafe_permissions; repair the permissions instead, or move the store to a path that " +
 	"is valid UTF-8."

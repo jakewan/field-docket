@@ -97,10 +97,10 @@ func TestResolveStoreGatesOnPermissions(t *testing.T) {
 }
 
 // TestResolveStoreMatchesTheAllowlistByPathNotSpelling covers the way this
-// escape hatch is most likely to be reached for: an operator reads the refusal,
-// which prints the store path as their config spelled it, and writes the path
-// into allow_unsafe_permissions in whatever form comes to hand — commonly the
-// absolute one, even where the config names the store relatively.
+// escape hatch is most likely to be reached for: an operator reads the refusal
+// and writes the store's path into allow_unsafe_permissions in whatever form
+// comes to hand — commonly the absolute one, even where the config names the
+// store relatively.
 //
 // Comparing the two spellings literally would leave that operator with a config
 // that looks correct, a docket that keeps refusing, and nothing said about why.
@@ -143,7 +143,7 @@ func TestResolveStoreMatchesTheAllowlistByPathNotSpelling(t *testing.T) {
 		}
 
 		// The config names the store relatively, so everything downstream sees
-		// the relative spelling — including the path printed in the refusal.
+		// the relative spelling, while the entry spells it absolutely.
 		t.Chdir(dir)
 		configPath := writeConfigFor(t, "field-docket.db",
 			"allow_unsafe_permissions:\n  - "+storePath+"\n")
