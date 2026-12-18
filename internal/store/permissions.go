@@ -260,12 +260,20 @@ func exemptNotYetAStore(path, resolved string, issues []PermissionIssue) string 
 // false and no entry is offered.
 func exemptionEntry(path, resolved string) (entry string, ok bool) {
 	switch {
-	case resolved != "" && listable(resolved):
+	case resolved != "" && readsBack(resolved):
 		return configEntry(resolved), true
-	case listable(path):
+	case readsBack(path):
 		return configEntry(path), true
 	}
 	return "", false
+}
+
+// readsBack reports whether an entry naming path would be read from the
+// config as path. Beyond being listable, it must not end in white space:
+// config.Load trims every entry, so one naming a file whose name ends in a
+// space would be read back as another file, and never match.
+func readsBack(path string) bool {
+	return listable(path) && strings.TrimSpace(path) == path
 }
 
 // configEntry writes path as it is to be pasted into the config's list, so

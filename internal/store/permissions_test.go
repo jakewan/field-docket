@@ -320,6 +320,10 @@ func TestUnsafeStoreErrorPrintsTheDatabaseTheStorePathLeadsTo(t *testing.T) {
 		{name: "the database not listable", path: "/srv/link.db", resolved: "/srv/real\xff/docket.db", want: "/srv/link.db"},
 		{name: "the store path not listable", path: "/srv/link\xff.db", resolved: "/srv/real/docket.db", want: "/srv/real/docket.db"},
 		{name: "neither listable", path: "/srv/link\xff.db", resolved: "/srv/real\xff/docket.db", want: ""},
+		// The config trims each entry, so a name ending in white space would
+		// read back as another file.
+		{name: "the database ending in a space", path: "/srv/link.db", resolved: "/srv/real/docket.db ", want: "/srv/link.db"},
+		{name: "the database ending in a no-break space", path: "/srv/link.db", resolved: "/srv/real/docket.db ", want: "/srv/link.db"},
 	} {
 		for _, header := range []HeaderKind{HeaderMarked, HeaderEmpty, HeaderAbsent} {
 			t.Run(fmt.Sprintf("%s, header %v", tc.name, header), func(t *testing.T) {

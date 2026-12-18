@@ -192,3 +192,35 @@ func TestResolveStorePinsTheExemptionItPrintsToTheDocketLookedAt(t *testing.T) {
 		t.Errorf("the entry %q, printed for %s, exempted %s once the link led there", listed, first, second)
 	}
 }
+
+// TestResolveStoreServesTheEntryItPrintsForADatabaseNamedWithTrailingSpace
+// covers a store path leading to a database whose name ends in white space.
+// The config trims every entry, so an entry naming that database would read
+// back as another file and never match; the refusal has to print an entry
+// that, pasted, serves the store.
+func TestResolveStoreServesTheEntryItPrintsForADatabaseNamedWithTrailingSpace(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs symbolic links")
+	}
+	isolate(t)
+	dir := resolvedTempDir(t)
+	target := filepath.Join(dir, "docket.db ")
+	looseDocket(t, target)
+	link := filepath.Join(dir, "field-docket.db")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	served, msg := exemptedBy(t, link)
+	if served {
+		t.Fatal("served a store readable by others")
+	}
+	_, after, found := strings.Cut(msg, "list ")
+	listed, _, ok := strings.Cut(after, " under allow_unsafe_permissions")
+	if !found || !ok {
+		t.Fatalf("refusal names no path to list for the exemption:\n%s", msg)
+	}
+	if served, refusal := exemptedBy(t, link, listed); !served {
+		t.Errorf("listing %s, the entry the refusal printed, did not exempt the store: %s", listed, refusal)
+	}
+}
