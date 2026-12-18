@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -21,7 +22,8 @@ func looseDocket(t *testing.T, path string) {
 
 // exemptedBy resolves the store at storePath with entries listed under
 // allow_unsafe_permissions, and reports whether it is served, with the
-// refusal's text where it is not.
+// refusal's text where it is not. Served means what startup means by it: no
+// refusal of any kind, not only none about permissions.
 func exemptedBy(t *testing.T, storePath string, entries ...string) (served bool, refusal string) {
 	t.Helper()
 	body := "allow_unsafe_permissions:\n"
@@ -32,8 +34,8 @@ func exemptedBy(t *testing.T, storePath string, entries ...string) (served bool,
 	if err != nil {
 		t.Fatalf("resolve store %s: %v", storePath, err)
 	}
-	if target.unusable != nil {
-		return false, target.unusable.Error()
+	if refusal := target.refusal(); refusal != nil {
+		return false, refusal.Error()
 	}
 	return true, ""
 }
@@ -126,11 +128,25 @@ func TestResolveStoreSkipsAnEntryThatCannotBeResolved(t *testing.T) {
 	if err := os.Symlink(loop, loop); err != nil {
 		t.Fatalf("symlink: %v", err)
 	}
+	// A chain longer than the kernel follows in one lookup, though each link
+	// can be read on its own and the last leads to the docket.
+	chain := docket
+	for i := 49; i >= 0; i-- {
+		link := filepath.Join(dir, fmt.Sprintf("chain%d.db", i))
+		if err := os.Symlink(chain, link); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+		chain = link
+	}
+	if _, err := os.Stat(chain); err == nil {
+		t.Fatalf("the kernel followed every link from %s; this case needs a chain it gives up on", chain)
+	}
 
 	for _, tc := range []struct{ name, entry string }{
 		{name: "a link that leads nowhere", entry: dangling},
 		{name: "a component that is a file", entry: notADir + "/field-docket.db"},
 		{name: "a link that leads to itself", entry: loop},
+		{name: "a chain of links longer than the kernel follows", entry: chain},
 		// Joined by hand, since filepath.Join would clean the ".." away.
 		{name: "a missing directory before a ..", entry: dir + "/missing/../field-docket.db"},
 	} {

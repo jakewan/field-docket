@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -130,7 +131,10 @@ func resolvePath(path string) (string, error) {
 // An entry that cannot be resolved here, such as a link that leads nowhere,
 // exempts nothing and is no error. One config may be shared across machines,
 // and an entry naming a path that exists only on another is not a fault on
-// this one; git's safe.directory skips such an entry for that reason.
+// this one; git's safe.directory skips such an entry for that reason. That
+// includes an entry the kernel cannot look up, such as a chain of links
+// longer than it follows: filepath.EvalSymlinks walks one link at a time and
+// would follow the chain further, to a docket no lookup of the entry reaches.
 //
 // Resolving an entry trusts every directory and link along it: whoever can
 // change one of them decides which docket the entry reaches.
@@ -145,6 +149,11 @@ func resolvePath(path string) (string, error) {
 // TestInspectPermissionsResolvesLinksAnywhereInTheStorePath.
 func Exempts(database string, entries []string) bool {
 	for _, entry := range entries {
+		// A database not made yet is not found by the lookup, but still
+		// names a file, which resolvePath resolves.
+		if _, serr := os.Stat(entry); serr != nil && !errors.Is(serr, fs.ErrNotExist) {
+			continue
+		}
 		resolved, err := resolvePath(entry)
 		if err == nil && resolved == database {
 			return true
