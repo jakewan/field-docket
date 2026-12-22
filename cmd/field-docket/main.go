@@ -31,20 +31,21 @@ const codeServerClosing = -32004
 // subcommand is a command run from a terminal in place of the server.
 type subcommand struct {
 	name    string
+	args    string
 	summary string
 	run     func(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error
 }
 
 var subcommands = []subcommand{
-	{"snapshot", "write a consistent copy of the store, for backup",
+	{"snapshot", "[flags] <destination>", "write a consistent copy of the store, for backup",
 		func(ctx context.Context, args []string, _ io.Reader, _ io.Writer) error {
 			return runSnapshot(ctx, args)
 		}},
-	{"export", "write the observations of named owners to stdout",
+	{"export", "[flags]", "write the observations of named owners to stdout",
 		func(ctx context.Context, args []string, _ io.Reader, stdout io.Writer) error {
 			return runExport(ctx, args, stdout)
 		}},
-	{"import", "add observations written by export, read from stdin, to a store", runImport},
+	{"import", "[flags]", "add observations written by export, read from stdin, to a store", runImport},
 }
 
 func main() {
@@ -126,7 +127,7 @@ func openServed(ctx context.Context, t storeTarget) (*store.Store, error, error)
 	return st, nil, err
 }
 
-// How a not-a-store refusal says what is being declined, on each entry point.
+// How a not-a-store refusal says what is being declined, when serving and in snapshot.
 const (
 	serveRefusal    = "this server will not serve"
 	snapshotRefusal = "snapshot will not copy"
@@ -148,7 +149,7 @@ func (t storeTarget) notAStoreError(cause error, refusing string) error {
 
 // strandedError explains a store path whose -wal opening would delete, or
 // whose files could not be inspected to rule that out. The wording is the
-// same on both entry points, since neither opens the store.
+// same for the server and every subcommand, since none opens the store.
 func (t storeTarget) strandedError(cause error) error {
 	return fmt.Errorf("the store path %s (%s) is not opened: %w.%s",
 		shownPath(t.path), t.origin(), cause, t.permissionNote())
@@ -629,7 +630,7 @@ func newServeFlagSet() (*flag.FlagSet, *storeFlags) {
 		var b strings.Builder
 		b.WriteString("usage: field-docket [flags]\n    serve the docket over MCP on stdio\n")
 		for _, sub := range subcommands {
-			fmt.Fprintf(&b, "       field-docket %s [flags]\n    %s\n", sub.name, sub.summary)
+			fmt.Fprintf(&b, "       field-docket %s %s\n    %s\n", sub.name, sub.args, sub.summary)
 		}
 		b.WriteString("\nserver flags (each subcommand lists its own with --help):\n")
 		if _, werr := io.WriteString(fs.Output(), b.String()); werr != nil {

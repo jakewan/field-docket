@@ -3,12 +3,17 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -26,10 +31,13 @@ const (
 // transferHeader is an export's first line. Count is how many observations
 // follow: a shell pipeline goes on when the command feeding it fails, so
 // without it an export that died part way would import as though complete.
+// Source is the exporting store's storeIdentity, so that import can refuse to
+// copy a store onto itself.
 type transferHeader struct {
 	Format  string `json:"format"`
 	Version int    `json:"version"`
 	Count   *int   `json:"count"`
+	Source  string `json:"source"`
 }
 
 // transferRow is one observation as an export line. Model is null for a row
@@ -96,14 +104,22 @@ func runExport(ctx context.Context, args []string, stdout io.Writer) error {
 		if rerr != nil {
 			return rerr
 		}
-		encoded, eerr := encodeTransfer(records)
+		tally, terr := tallyOwners(owners, records)
+		if terr != nil {
+			return terr
+		}
+		source, serr := storeIdentity(target.path)
+		if serr != nil {
+			return serr
+		}
+		encoded, eerr := encodeTransfer(source, records)
 		if eerr != nil {
 			return eerr
 		}
 		if _, werr := stdout.Write(encoded); werr != nil {
 			return fmt.Errorf("writing export: %w", werr)
 		}
-		log.Printf("field-docket export: %d observations", len(records))
+		log.Printf("field-docket export: %d observations from %s (%s)", len(records), shownPath(target.path), tally)
 		return nil
 	})
 }
@@ -131,9 +147,18 @@ func runImport(ctx context.Context, args []string, stdin io.Reader, stdout io.Wr
 	if err != nil {
 		return fmt.Errorf("reading the export: %w", err)
 	}
-	records, err := decodeTransfer(input)
+	source, records, err := decodeTransfer(input)
 	if err != nil {
 		return fmt.Errorf("%w; nothing was imported", err)
+	}
+	// Every observation would be found already present, which is how a finished
+	// copy looks to whoever is about to delete the originals.
+	destination, err := storeIdentity(target.path)
+	if err != nil {
+		return err
+	}
+	if source == destination {
+		return fmt.Errorf("the export came from %s, the same store --store names here; nothing was imported", shownPath(target.path))
 	}
 
 	return withNamedStore(ctx, target, "import will not write to", func(st *store.Store) error {
@@ -145,6 +170,7 @@ func runImport(ctx context.Context, args []string, stdin io.Reader, stdout io.Wr
 			result.Imported, result.Present, len(result.Differing)); werr != nil {
 			return werr
 		}
+		log.Printf("field-docket import: into %s", shownPath(target.path))
 		if len(result.Differing) > 0 {
 			return fmt.Errorf("the store already holds these ids with different content, and kept its own; "+
 				"the rest of the import stands: %s", strings.Join(result.Differing, ", "))
@@ -198,7 +224,44 @@ func resolveNamedStore(ctx context.Context, flags storeFlags, refusing string) (
 	case target.notAStore != nil:
 		return storeTarget{}, target.notAStoreError(target.notAStore, refusing)
 	}
-	return target, target.unusable
+	return target, target.refusal()
+}
+
+// storeIdentity names the database at path without revealing where it is, so
+// an export does not carry a path from the machine it was made on. The host is
+// part of it because an export can be piped to another machine, where the same
+// path is a different store.
+func storeIdentity(path string) (string, error) {
+	real, err := filepath.EvalSymlinks(displayPath(path))
+	if err != nil {
+		return "", fmt.Errorf("resolving store path: %w", err)
+	}
+	host, err := os.Hostname()
+	if err != nil {
+		return "", fmt.Errorf("reading the host name: %w", err)
+	}
+	sum := sha256.Sum256([]byte(host + "\x00" + real))
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// tallyOwners says how many of records belong to each of owners, refusing one
+// with none. It is most likely a misspelling, and exporting the rest would
+// leave its observations behind with nothing to show it.
+func tallyOwners(owners []string, records []store.Record) (string, error) {
+	counts := map[string]int{}
+	for _, r := range records {
+		owner, _, _ := strings.Cut(r.ScopeRef, "/")
+		counts[owner]++
+	}
+	unique := slices.Compact(slices.Sorted(slices.Values(owners)))
+	parts := make([]string, 0, len(unique))
+	for _, owner := range unique {
+		if counts[owner] == 0 {
+			return "", fmt.Errorf("no observation belongs to owner %q, so nothing was exported; correct it or leave it out", owner)
+		}
+		parts = append(parts, fmt.Sprintf("%s %d", owner, counts[owner]))
+	}
+	return strings.Join(parts, ", "), nil
 }
 
 // withNamedStore opens the store at target, which must already be one, and
@@ -221,13 +284,13 @@ func withNamedStore(ctx context.Context, target storeTarget, refusing string, us
 	return use(st)
 }
 
-// encodeTransfer renders records as an export. It is built whole before any of
+// encodeTransfer renders records as an export of the store source identifies. It is built whole before any of
 // it is written, so a record that cannot be exported leaves no partial output.
-func encodeTransfer(records []store.Record) ([]byte, error) {
+func encodeTransfer(source string, records []store.Record) ([]byte, error) {
 	var out bytes.Buffer
 	enc := json.NewEncoder(&out)
 	count := len(records)
-	if err := enc.Encode(transferHeader{Format: transferFormat, Version: transferVersion, Count: &count}); err != nil {
+	if err := enc.Encode(transferHeader{Format: transferFormat, Version: transferVersion, Count: &count, Source: source}); err != nil {
 		return nil, fmt.Errorf("encoding header: %w", err)
 	}
 	for _, r := range records {
@@ -252,41 +315,50 @@ func encodeTransfer(records []store.Record) ([]byte, error) {
 
 // decodeTransfer reads an export, refusing anything but a complete one. Its
 // errors name a line and a field but never a value, which may be observation
-// text.
-func decodeTransfer(input []byte) ([]store.Record, error) {
+// text. It returns the storeIdentity the export came from with its records.
+func decodeTransfer(input []byte) (source string, records []store.Record, err error) {
 	if len(input) == 0 {
-		return nil, errors.New("the input is empty; the export feeding it may have failed")
+		return "", nil, errors.New("the input is empty; the export feeding it may have failed")
 	}
 	lines := bytes.Split(bytes.TrimSuffix(input, []byte("\n")), []byte("\n"))
 
 	var header transferHeader
 	if err := json.Unmarshal(lines[0], &header); err != nil || header.Format != transferFormat {
-		return nil, errors.New("line 1 is not the header of a field-docket export")
+		return "", nil, errors.New("line 1 is not the header of a field-docket export")
 	}
 	if header.Version != transferVersion {
-		return nil, fmt.Errorf("the export is format version %d, and this binary reads version %d", header.Version, transferVersion)
+		return "", nil, fmt.Errorf("the export is format version %d, and this binary reads version %d", header.Version, transferVersion)
 	}
 	rows := lines[1:]
 	if header.Count == nil {
-		return nil, errors.New("line 1 does not say how many observations follow")
+		return "", nil, errors.New("line 1 does not say how many observations follow")
+	}
+	if header.Source == "" {
+		return "", nil, errors.New("line 1 does not say which store the export came from")
 	}
 	if *header.Count != len(rows) {
-		return nil, fmt.Errorf("the export says it holds %d observations, but %d lines follow; it is incomplete or altered",
+		return "", nil, fmt.Errorf("the export says it holds %d observations, but %d lines follow; it is incomplete",
 			*header.Count, len(rows))
 	}
 
-	records := make([]store.Record, 0, len(rows))
+	records = make([]store.Record, 0, len(rows))
+	seen := make(map[string]bool, len(rows))
 	for i, line := range rows {
-		r, err := decodeRow(line)
-		if err == nil {
-			err = r.Validate()
+		r, rerr := decodeRow(line)
+		if rerr == nil {
+			rerr = r.Validate()
 		}
-		if err != nil {
-			return nil, fmt.Errorf("line %d: %w", i+2, err)
+		// A repeated row would make up the count for one that is missing.
+		if rerr == nil && seen[r.ID] {
+			rerr = errors.New("it repeats an id from an earlier line")
 		}
+		if rerr != nil {
+			return "", nil, fmt.Errorf("line %d: %w", i+2, rerr)
+		}
+		seen[r.ID] = true
 		records = append(records, r)
 	}
-	return records, nil
+	return header.Source, records, nil
 }
 
 // decodeRow reads one observation line, requiring exactly the fields export

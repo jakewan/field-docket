@@ -2,8 +2,13 @@ package store
 
 import (
 	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
+	"time"
 )
 
 // TestOwnerSelectionRefusesNoOwner holds the store's own methods to the guard,
@@ -77,19 +82,102 @@ func TestOwnerSelectionMatchesTheWholeOwner(t *testing.T) {
 	}
 }
 
-// TestImportWritesAllOrNothing covers a caller handing Import a record it
-// would not itself have read: nothing before the bad one is kept.
-func TestImportWritesAllOrNothing(t *testing.T) {
-	src, dst := newStore(t), newStore(t)
-	for range 2 {
-		if _, err := src.Append(context.Background(), sample("any")); err != nil {
+// importable records n observations in a store of their own and returns them.
+func importable(t *testing.T, n int) []Record {
+	t.Helper()
+	src := newStore(t)
+	for range n {
+		if _, err := src.Append(context.Background(), sample("imported")); err != nil {
 			t.Fatalf("append: %v", err)
 		}
 	}
 	recs, err := src.ExportOwners(context.Background(), []string{"jakewan"})
-	if err != nil || len(recs) != 2 {
-		t.Fatalf("export = %d records, %v", len(recs), err)
+	if err != nil || len(recs) != n {
+		t.Fatalf("export = %d records, %v; want %d", len(recs), err, n)
 	}
+	return recs
+}
+
+// TestImportFailingPartWayWritesNothing covers a failure after rows have been
+// written, which only the transaction can undo.
+func TestImportFailingPartWayWritesNothing(t *testing.T) {
+	recs, dst := importable(t, 3), newStore(t)
+	if _, err := dst.writeDB.ExecContext(context.Background(),
+		`CREATE TRIGGER fail_last BEFORE INSERT ON observation WHEN NEW.id = '`+recs[2].ID+`'
+		 BEGIN SELECT RAISE(ABORT, 'refused by the spec'); END`); err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+	if _, err := dst.Import(context.Background(), recs); err == nil {
+		t.Fatal("the import succeeded past a failing row")
+	}
+	page, err := dst.List(context.Background(), Filter{})
+	if err != nil || page.Total != 0 {
+		t.Errorf("a failed import left %d observations (%v)", page.Total, err)
+	}
+}
+
+// TestImportBesideAnotherRecordingProcess covers a store that a session is
+// recording to, which is the ordinary state of the store being copied into.
+func TestImportBesideAnotherRecordingProcess(t *testing.T) {
+	if testing.Short() {
+		t.Skip("spawns a child process")
+	}
+	const imported, recorded = 200, 60
+	recs := importable(t, imported)
+	path := filepath.Join(t.TempDir(), "field-docket.db")
+	dst := openAt(t, path)
+
+	cmd := exec.CommandContext(context.Background(), os.Args[0])
+	cmd.Env = append(childEnv(), envWriterDB+"="+path, envWriterTag+"=recorded",
+		envWriterCount+"="+strconv.Itoa(recorded))
+	done := make(chan error, 1)
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start writer: %v", err)
+	}
+	go func() { done <- cmd.Wait() }()
+	// Until the child has recorded something, an import would run alone.
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+		page, err := dst.List(context.Background(), Filter{Limit: 1})
+		if err != nil {
+			t.Fatalf("list: %v", err)
+		}
+		if page.Total > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the writer recorded nothing")
+		}
+	}
+
+	// Several transactions rather than one, so they interleave with the
+	// child's writes instead of landing wholly before or after them.
+	for batch := range slices.Chunk(recs, 10) {
+		result, err := dst.Import(context.Background(), batch)
+		if err != nil || result.Imported != len(batch) {
+			t.Errorf("import beside a recorder = %+v, %v", result, err)
+		}
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("writer: %v", err)
+	}
+
+	page, err := dst.List(context.Background(), Filter{Limit: imported + recorded + 1})
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	got := map[string]int{}
+	for _, c := range page.Classes {
+		got[c.Class] = c.Count
+	}
+	if page.Total != imported+recorded || got["imported"] != imported || got["recorded"] != recorded {
+		t.Errorf("store holds %d observations, %v; want %d imported and %d recorded", page.Total, got, imported, recorded)
+	}
+}
+
+// TestImportRefusesAMalformedRecord covers a caller handing Import a record no
+// store could have held: nothing is written, whatever came before it.
+func TestImportRefusesAMalformedRecord(t *testing.T) {
+	recs, dst := importable(t, 2), newStore(t)
 	recs[1].RecordedAt = "yesterday"
 	if _, ierr := dst.Import(context.Background(), recs); ierr == nil {
 		t.Error("a malformed record was imported")

@@ -14,9 +14,9 @@ import (
 // NormalizeOwner returns owner in the form a stored scope_ref carries it, or
 // an error where it could not be the owner part of one.
 //
-// The values refused would otherwise select nothing and say so as a count of
-// zero, which reads as "no observations left to move" to whoever is about to
-// delete the originals.
+// A repository or a joined list is refused because it would almost always
+// select nothing and say so as a count of zero, which reads as "no
+// observations left to move" to whoever is about to delete the originals.
 func NormalizeOwner(owner string) (string, error) {
 	owner = strings.ToLower(strings.TrimSpace(owner))
 	switch {
@@ -144,8 +144,9 @@ type ImportResult struct {
 // observation is in the store, so nothing is lost, and the result reports it.
 // Append remains the only way to record something new, and consults nothing.
 //
-// A stored observation that differs is kept because it may have been redacted,
-// which importing an older copy must not undo.
+// A stored observation that differs is kept, since it was altered out-of-band
+// by someone and this store is where they did it. One deleted out-of-band
+// leaves nothing to compare, so importing an older copy brings it back.
 func (s *Store) Import(ctx context.Context, records []Record) (result ImportResult, err error) {
 	// All of them before the first write, so the write lock is not taken for
 	// input that will be refused.

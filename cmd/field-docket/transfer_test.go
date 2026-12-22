@@ -266,6 +266,60 @@ func TestExportCountPrintsOnlyTheNumber(t *testing.T) {
 	}
 }
 
+// TestImportRefusesTheStoreTheExportCameFrom covers naming one store at both
+// ends. Every observation would be found already present, which is what a
+// complete copy looks like, and the originals would be the only ones.
+func TestImportRefusesTheStoreTheExportCameFrom(t *testing.T) {
+	isolate(t)
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.db")
+	recordAll(t, src, projectObservation("acme/widgets", "one"))
+	exported := exportFrom(t, "--store", src, "--owner", "acme")
+
+	paths := map[string]string{"same path": src, "another spelling": dir + "/../" + filepath.Base(dir) + "/src.db"}
+	if runtime.GOOS != "windows" {
+		link := filepath.Join(dir, "link.db")
+		if err := os.Symlink(src, link); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+		paths["symbolic link"] = link
+	}
+	for name, path := range paths {
+		var out bytes.Buffer
+		err := runImport(context.Background(), []string{"--store", path}, strings.NewReader(exported), &out)
+		if err == nil || !strings.Contains(err.Error(), "same store") {
+			t.Errorf("%s: import = %v, want a refusal saying it is the same store", name, err)
+		}
+		if out.Len() != 0 {
+			t.Errorf("%s: a refused import reported %q", name, out.String())
+		}
+	}
+	if strings.Contains(exported, src) {
+		t.Error("the export carries the path of the store it came from")
+	}
+}
+
+// TestExportRefusesAnOwnerWithNoObservations covers a mistyped owner. Exported
+// as nothing, it would import as nothing and look finished; beside a good
+// owner, nothing would show that half the copy is missing. A count of none is
+// still an answer, and stays one.
+func TestExportRefusesAnOwnerWithNoObservations(t *testing.T) {
+	isolate(t)
+	src := filepath.Join(t.TempDir(), "src.db")
+	recordAll(t, src, projectObservation("acme/widgets", "one"))
+
+	for _, owners := range [][]string{{"--owner", "globx"}, {"--owner", "acme", "--owner", "globx"}} {
+		var out bytes.Buffer
+		err := runExport(context.Background(), append([]string{"--store", src}, owners...), &out)
+		if err == nil || !strings.Contains(err.Error(), "globx") {
+			t.Errorf("export %q = %v, want a refusal naming globx", owners, err)
+		}
+		if out.Len() != 0 {
+			t.Errorf("a refused export wrote %q", out.String())
+		}
+	}
+}
+
 // TestImportRefusesBadInputWithoutWriting covers input that is not a complete
 // export. A short one matters most: a shell pipeline hides an export that died
 // part way, and a copy that looks complete is what licenses deleting the
@@ -279,6 +333,7 @@ func TestImportRefusesBadInputWithoutWriting(t *testing.T) {
 	good := exportFrom(t, "--store", src, "--owner", "acme")
 	lines := strings.SplitAfter(good, "\n") // header, two rows, and ""
 	header, first, second := lines[0], lines[1], lines[2]
+	headerTail := header[max(strings.Index(header, `"source"`), 0):]
 
 	id := first[strings.Index(first, `"id":"`)+len(`"id":"`):][:36]
 	tests := []struct {
@@ -294,7 +349,9 @@ func TestImportRefusesBadInputWithoutWriting(t *testing.T) {
 		{"blank line between rows", header + first + "\n" + second},
 		{"unknown format", strings.Replace(good, "field-docket-export", "something-else", 1)},
 		{"unknown version", strings.Replace(good, `"version":1`, `"version":2`, 1)},
-		{"header without a count", `{"format":"field-docket-export","version":1}` + "\n"},
+		{"header without a count", `{"format":"field-docket-export","version":1,` + headerTail},
+		{"header without a source", strings.Replace(good, `"source":"`, `"source_":"`, 1)},
+		{"one row standing in for another", header + first + first},
 		{"unknown field", header + first + strings.Replace(second, `{`, `{"extra":"x",`, 1)},
 		{"missing field", header + first + strings.Replace(second, `"model":"example-model-1"`, `"model_":"example-model-1"`, 1)},
 		{"null where text is required", header + first + strings.Replace(second, `"class":"friction"`, `"class":null`, 1)},
@@ -329,8 +386,7 @@ func TestImportRefusesBadInputWithoutWriting(t *testing.T) {
 }
 
 // TestImportKeepsAStoredObservationThatDiffers covers one id with two
-// contents, which means one copy was altered out-of-band, as redaction does.
-// The stored one stands, the rest still arrive, and the command fails so that
+// contents, which means one copy was altered out-of-band. The stored one stands, the rest still arrive, and the command fails so that
 // nobody takes the copy for complete.
 func TestImportKeepsAStoredObservationThatDiffers(t *testing.T) {
 	isolate(t)
@@ -340,7 +396,7 @@ func TestImportKeepsAStoredObservationThatDiffers(t *testing.T) {
 	exported := exportFrom(t, "--store", src, "--owner", "acme")
 	seedStore(t, dst)
 	if err := runImport(context.Background(), []string{"--store", dst}, strings.NewReader(
-		strings.Replace(exported, "original", "redacted", 1)), &bytes.Buffer{}); err != nil {
+		strings.Replace(exported, "original", "altered", 1)), &bytes.Buffer{}); err != nil {
 		t.Fatalf("first import: %v", err)
 	}
 	var id string
@@ -359,7 +415,7 @@ func TestImportKeepsAStoredObservationThatDiffers(t *testing.T) {
 		t.Errorf("import reported %q", got)
 	}
 	got := recordsIn(t, dst)
-	if len(got) != 2 || got[id].Text != "redacted" {
+	if len(got) != 2 || got[id].Text != "altered" {
 		t.Errorf("destination holds %d observations, the differing one reading %q", len(got), got[id].Text)
 	}
 }

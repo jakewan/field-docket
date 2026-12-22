@@ -289,8 +289,9 @@ func uriPath(path string) string {
 // _txlock=immediate is on the write handle only. The driver consumes it in
 // exactly one place — the BeginTx path, gated on the transaction not being
 // read-only (modernc.org/sqlite tx.go, newTx — the sole reader of beginMode) —
-// so it governs the migration transaction and nothing else. An autocommit
-// INSERT never reaches that path; it takes the write lock directly, so the
+// so it governs the migration and import transactions. Import relies on it: it
+// writes and then reads, and taking the write lock up front lets it wait for a
+// session that is recording. Append's autocommit INSERT never reaches that path; it takes the write lock directly, so the
 // deferred-lock-upgrade hazard the parameter exists to avoid does not arise on
 // the record path at all. Putting it on the read handle would be
 // actively harmful: any read transaction would then issue BEGIN IMMEDIATE, take
@@ -301,9 +302,9 @@ func Open(ctx context.Context, path string, opts ...Option) (*Store, error) {
 }
 
 // OpenExisting connects to a store that already exists at path, creating
-// nothing: no directory, no file, and no schema. It is for reading a store
-// that must not be made up on the spot — a snapshot source, whose copy replaces
-// its destination — so a path holding no store, or a file whose schema was
+// nothing: no directory, no file, and no schema. It is for a store that must
+// not be made up on the spot — a snapshot source, whose copy replaces its
+// destination, or either end of an export and import — so a path holding no store, or a file whose schema was
 // never created, is refused. A store written by an older binary is still
 // migrated, as Open would migrate it.
 func OpenExisting(ctx context.Context, path string, opts ...Option) (*Store, error) {
