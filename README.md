@@ -86,7 +86,7 @@ To go on using a docket as it is, list the path the refusal prints under `allow_
 
 ## Storage
 
-SQLite in WAL mode, by default at `$XDG_STATE_HOME/field-docket/field-docket.db` (falling back to `~/.local/state`). The database carries SQLite's application ID `0x46444B54` (ASCII `FDKT`), which `file` reports as `application id 1178880852`, telling it apart from other SQLite databases. The server will not serve a file at the store path that is not a store — another program's database, carrying its own application ID or, unmarked, a schema field-docket's migrations do not produce, a file that is not an SQLite database at all, or a directory or other path that is not a regular file — and writes none of its schema or its application ID to it. The refusal names the path and what named it; an empty file is made into a new store unless a `-wal` beside it holds anything, and a store written before the application ID existed is recognized by its schema and marked. Observations not yet checkpointed live in the `-wal` beside the database, and SQLite deletes that `-wal` when it opens a database with no pages, so a store path whose database is missing, empty or a single byte, which SQLite counts as no pages, while a `-wal` beside it holds anything is refused rather than opened, by the server and by `snapshot` alike, with the files to copy named before anything else is done. For a store path that is a symbolic link, that is the `-wal` beside the file the link leads to, since that is the one SQLite uses. [Choosing the store](#choosing-the-store) covers putting it elsewhere.
+SQLite in WAL mode, by default at `$XDG_STATE_HOME/field-docket/field-docket.db` (falling back to `~/.local/state`). The database carries SQLite's application ID `0x46444B54` (ASCII `FDKT`), which `file` reports as `application id 1178880852`, telling it apart from other SQLite databases. The server will not serve a file at the store path that is not a store — another program's database, carrying its own application ID or, unmarked, a schema field-docket's migrations do not produce, a file that is not an SQLite database at all, or a directory or other path that is not a regular file — and writes none of its schema or its application ID to it. The refusal names the path and what named it; an empty file is made into a new store unless a `-wal` beside it holds anything, and a store written before the application ID existed is recognized by its schema and marked. Observations not yet checkpointed live in the `-wal` beside the database, and SQLite deletes that `-wal` when it opens a database with no pages, so a store path whose database is missing, empty or a single byte, which SQLite counts as no pages, while a `-wal` beside it holds anything is refused rather than opened, by the server and every subcommand alike, with the files to copy named before anything else is done. For a store path that is a symbolic link, that is the `-wal` beside the file the link leads to, since that is the one SQLite uses. [Choosing the store](#choosing-the-store) covers putting it elsewhere.
 
 WAL is what allows several agent sessions on one machine to read and write the same store concurrently. It relies on shared memory, so the store must live on a local filesystem — placing it on NFS, SMB, or a sync-service folder will corrupt it.
 
@@ -120,7 +120,7 @@ Resolution order: the `--config` flag, then `$FIELD_DOCKET_CONFIG`, then the XDG
 
 ### Choosing the store
 
-The store is the path given by `--store`, else the config's `store`, else the default under `$XDG_STATE_HOME`. A config can be in place and still name no store — for example when a config manager declined to replace a file that sets only other keys — and then the server opens the default store. The store is append-only, so observations written to the wrong one cannot be moved out through the server. Two flags let a client's server registration rule that out:
+The store is the path given by `--store`, else the config's `store`, else the default under `$XDG_STATE_HOME`. A config can be in place and still name no store — for example when a config manager declined to replace a file that sets only other keys — and then the server opens the default store. The store is append-only, so observations written to the wrong one cannot be moved out through the server, only [copied from a terminal](#moving-observations-between-stores) and then redacted by hand. Two flags let a client's server registration rule that out:
 
 - `--store <path>` names the store on the command line, ahead of any config. A leading `~` is expanded, because a client that starts the server directly, without a shell, passes it through as written. An empty value is an error rather than a fallback, and so is one beginning with a dash, which is what a shell leaves when it drops an unset variable and the next flag takes its place; write such a path as `./-name`.
 - `--require-store` refuses the default store when neither `--store` nor the config names one. The server still starts, and both tools return the reason, naming the config file it consulted. It suits a registration shared by several machines that each choose their store in their own config.
@@ -145,6 +145,27 @@ Linux and macOS, on `amd64` and `arm64`. Those are what releases are built for.
 
 The code still compiles and runs on Windows, so `go install` works and the permission check is skipped rather than bricking the tool. Treat that as unsupported: nothing here is tested on Windows, and a docket kept on it has no permission boundary this project can describe.
 
+## Moving observations between stores
+
+Observations recorded into the wrong store can be copied to the right one from a terminal:
+
+```sh
+field-docket export --store <from> --owner <owner> | field-docket import --store <to>
+```
+
+Each keeps its id, timestamp, client name and model, so it arrives as the same observation rather than a new one. Neither command is an MCP tool.
+
+- **`export` selects by owner**, the part of `scope_ref` before the slash, matched whole, without regard to case or to spaces around it. `--owner` is required and may be repeated; without one the command refuses rather than exporting everything, and it refuses an owner with no observations, which is usually a misspelling. An observation whose `scope_ref` is empty or has no slash has no owner and cannot be selected, and one recorded as `example.com/owner/repo` belongs to `example.com`, not `owner`.
+- **`--count`** prints how many observations match and nothing else, so you can size a copy without reading it. Zero is an answer here rather than an error.
+- **`import` adds nothing unless the input is a whole export from another store.** The first line says how many observations follow and identifies the store they came from, so an export that failed part way is refused, and so is one from the store being imported into. It is not a signature: import does not detect an export whose text was edited along the way.
+- **A rerun adds only what is missing.** `import` skips an observation the store already holds and reports how many it added and how many were already there. If the store holds the same id with different content, it keeps its own, imports the rest, lists those ids and exits with an error.
+- **A rerun is how to check a copy.** First stop every session that records to the source, or point it at another store, and keep it that way until the originals are gone: an observation recorded there after the check would be removed without having been copied. Then run the same command again. It should import 0, with none differing and as many already present as `export --count` gives for the source. If you export from a snapshot of the source, take a new one for this check once recording has stopped, and count the source itself: an older snapshot shows only that its own contents arrived. That shows everything selected was copied, not that the owners you named cover everything you meant to move.
+- **A rerun brings back what was deleted.** An observation redacted from the destination by deleting it is missing there, so importing again from a store that still has it restores it. Redact every copy.
+
+Both need `--store`, never fall back to the config's store or the default, and refuse a store the server would refuse. `import` needs a store that already exists. Opening either store brings its schema up to the binary's version, as [Backups](#backups) describes.
+
+This is a copy: the originals stay where they were until you [redact them](#observations-are-stored-in-the-clear). Pipe the two commands together rather than saving the export, since a saved file holds observation text with whatever permissions your shell gives it.
+
 ## Backups
 
 `field-docket snapshot <path>` writes a consistent single-file copy of the store, suitable for backup. It finds the store the way the server does and takes the same `--config`, `--store` and `--require-store` flags. It refuses a path where no store exists, and one that holds no store — an empty file, another program's database, a file that is not a database at all, or a path that is not a regular file — and one whose `-wal` opening would delete, rather than changing it or copying it over the destination. A store is recognized by the application ID field-docket writes into its header or, for a store written before field-docket did, by its schema. That catches a mistyped path only until something opens it: once a server has started on the same typo, a store exists there and is snapshotted like any other.
@@ -165,7 +186,7 @@ Instead, with the store path at, say, `~/.local/state/field-docket/field-docket.
 
 For a store path that is a symbolic link, the files in steps 2 and 3 are the ones beside the file the link leads to, since those are the files SQLite uses: once step 2 has moved that file, the link leads nowhere, and `cp` may refuse to write through it.
 
-The restored docket holds only what the snapshot held. Observations recorded after the snapshot was taken are not in it, and field-docket cannot merge them back; they are kept only in the directory you moved aside. To keep a readable copy of them, snapshot that store to a new path — `field-docket snapshot --store aside/field-docket.db <new path>` — never to the backup you restored from, since `snapshot` replaces its destination.
+The restored docket holds only what the snapshot held. Observations recorded after the snapshot was taken are not in it, and are kept only in the directory you moved aside; [`export` and `import`](#moving-observations-between-stores) can copy back the ones that have an owner. To keep a readable copy of them, snapshot that store to a new path — `field-docket snapshot --store aside/field-docket.db <new path>` — never to the backup you restored from, since `snapshot` replaces its destination.
 
 ## Project
 

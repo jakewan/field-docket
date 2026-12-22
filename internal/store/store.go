@@ -289,8 +289,9 @@ func uriPath(path string) string {
 // _txlock=immediate is on the write handle only. The driver consumes it in
 // exactly one place — the BeginTx path, gated on the transaction not being
 // read-only (modernc.org/sqlite tx.go, newTx — the sole reader of beginMode) —
-// so it governs the migration transaction and nothing else. An autocommit
-// INSERT never reaches that path; it takes the write lock directly, so the
+// so it governs the migration and import transactions. Import relies on it: it
+// writes and then reads, and taking the write lock up front lets it wait for a
+// session that is recording. Append's autocommit INSERT never reaches that path; it takes the write lock directly, so the
 // deferred-lock-upgrade hazard the parameter exists to avoid does not arise on
 // the record path at all. Putting it on the read handle would be
 // actively harmful: any read transaction would then issue BEGIN IMMEDIATE, take
@@ -301,9 +302,9 @@ func Open(ctx context.Context, path string, opts ...Option) (*Store, error) {
 }
 
 // OpenExisting connects to a store that already exists at path, creating
-// nothing: no directory, no file, and no schema. It is for reading a store
-// that must not be made up on the spot — a snapshot source, whose copy replaces
-// its destination — so a path holding no store, or a file whose schema was
+// nothing: no directory, no file, and no schema. It is for a store that must
+// not be made up on the spot — a snapshot source, whose copy replaces its
+// destination, or either end of an export and import — so a path holding no store, or a file whose schema was
 // never created, is refused. A store written by an older binary is still
 // migrated, as Open would migrate it.
 func OpenExisting(ctx context.Context, path string, opts ...Option) (*Store, error) {
@@ -521,9 +522,66 @@ func (s *Store) Close() error {
 	return errors.Join(errs...)
 }
 
+// recordColumns lists the observation columns in the order scanRecord reads
+// them and insertObservation binds them.
+const recordColumns = `id, recorded_at, class, observation, scope_kind, scope_ref, subject, agent, model`
+
+// insertObservation writes one row; insertArgs supplies its values.
+const insertObservation = `INSERT INTO observation (` + recordColumns + `)
+	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+
+// insertArgs binds r for insertObservation. A record predating the model
+// column is written back as NULL, which is what keeps it distinct from one
+// whose caller reported no model.
+func (r Record) insertArgs() []any {
+	return []any{
+		r.ID, r.RecordedAt, r.Class, r.Text,
+		r.ScopeKind, r.ScopeRef, r.Subject, r.Agent,
+		sql.NullString{String: r.Model, Valid: !r.PredatesModel},
+	}
+}
+
+// scanRecord reads one row of recordColumns.
+func scanRecord(row interface{ Scan(dest ...any) error }) (Record, error) {
+	var r Record
+	var model sql.NullString
+	if err := row.Scan(
+		&r.ID, &r.RecordedAt, &r.Class, &r.Text,
+		&r.ScopeKind, &r.ScopeRef, &r.Subject, &r.Agent, &model,
+	); err != nil {
+		return Record{}, fmt.Errorf("decoding observation: %w", err)
+	}
+	r.Model, r.PredatesModel = model.String, !model.Valid
+	return r, nil
+}
+
+// scanRecords reads every row of recordColumns and closes rows, so a caller
+// holding a transaction can issue its next query on the same connection.
+func scanRecords(rows *sql.Rows, capacity int) ([]Record, error) {
+	recs := make([]Record, 0, capacity)
+	for rows.Next() {
+		r, err := scanRecord(rows)
+		if err != nil {
+			return nil, errors.Join(err, rows.Close())
+		}
+		recs = append(recs, r)
+	}
+	// rows.Err() reports a failure that ended iteration early. Skipping it would
+	// silently return a short page, which under concurrency is indistinguishable
+	// from data loss.
+	if err := rows.Err(); err != nil {
+		return nil, errors.Join(fmt.Errorf("reading observations: %w", err), rows.Close())
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("closing observation rows: %w", err)
+	}
+	return recs, nil
+}
+
 // Append records o and returns it as stamped.
 //
-// This is the whole write path. It takes no state argument, reads nothing, and
+// This is the whole path for recording something new; Import only carries over
+// what was recorded before. It takes no state argument, reads nothing, and
 // can fail only on a storage error — there is no branch on which stored data
 // could cause an observation to be dropped.
 func (s *Store) Append(ctx context.Context, o Observation) (Record, error) {
@@ -534,14 +592,7 @@ func (s *Store) Append(ctx context.Context, o Observation) (Record, error) {
 	}
 	rec := Record{ID: id, RecordedAt: formatTime(at), Observation: o}
 
-	const insert = `INSERT INTO observation
-		(id, recorded_at, class, observation, scope_kind, scope_ref, subject, agent, model)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-
-	if _, ierr := s.writeDB.ExecContext(ctx, insert,
-		rec.ID, rec.RecordedAt, o.Class, o.Text,
-		o.ScopeKind, o.ScopeRef, o.Subject, o.Agent, o.Model,
-	); ierr != nil {
+	if _, ierr := s.writeDB.ExecContext(ctx, insertObservation, rec.insertArgs()...); ierr != nil {
 		return Record{}, fmt.Errorf("recording observation: %w", ierr)
 	}
 	return rec, nil
@@ -625,8 +676,7 @@ func (s *Store) List(ctx context.Context, f Filter) (page Page, err error) {
 
 	predicate, args := f.where()
 
-	const columns = `id, recorded_at, class, observation, scope_kind, scope_ref, subject, agent, model`
-	pageQuery := `SELECT ` + columns + ` FROM observation` + predicate +
+	pageQuery := `SELECT ` + recordColumns + ` FROM observation` + predicate +
 		` ORDER BY recorded_at DESC, id DESC LIMIT ?`
 
 	rows, qerr := tx.QueryContext(ctx, pageQuery, append(append([]any{}, args...), limit)...)
@@ -634,31 +684,11 @@ func (s *Store) List(ctx context.Context, f Filter) (page Page, err error) {
 		return Page{}, fmt.Errorf("reading observations: %w", qerr)
 	}
 
-	recs := make([]Record, 0, limit)
-	for rows.Next() {
-		var r Record
-		var model sql.NullString
-		if serr := rows.Scan(
-			&r.ID, &r.RecordedAt, &r.Class, &r.Text,
-			&r.ScopeKind, &r.ScopeRef, &r.Subject, &r.Agent, &model,
-		); serr != nil {
-			return Page{}, errors.Join(
-				fmt.Errorf("decoding observation: %w", serr), rows.Close())
-		}
-		r.Model, r.PredatesModel = model.String, !model.Valid
-		recs = append(recs, r)
-	}
-	// rows.Err() reports a failure that ended iteration early. Skipping it would
-	// silently return a short page, which under concurrency is indistinguishable
-	// from data loss.
-	if rerr := rows.Err(); rerr != nil {
-		return Page{}, errors.Join(
-			fmt.Errorf("reading observations: %w", rerr), rows.Close())
-	}
-	// The page is fully materialised above, so the rows can be released before
-	// the aggregate queries run on the same pinned connection.
-	if cerr := rows.Close(); cerr != nil {
-		return Page{}, fmt.Errorf("closing observation rows: %w", cerr)
+	// Fully read and closed before the aggregate queries run on the same pinned
+	// connection.
+	recs, serr := scanRecords(rows, limit)
+	if serr != nil {
+		return Page{}, serr
 	}
 
 	var total int

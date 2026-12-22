@@ -1,7 +1,8 @@
 // Command field-docket serves the observation docket over MCP on stdio.
 //
-// It also carries one non-MCP subcommand, `snapshot`, because a backup tool
-// copies files and cannot run SQL — see runSnapshot.
+// It also carries non-MCP subcommands. `snapshot` exists because a backup tool
+// copies files and cannot run SQL — see runSnapshot. `export` and `import` copy
+// observations between stores, and are kept from MCP callers — see runImport.
 package main
 
 import (
@@ -27,19 +28,47 @@ import (
 // named here rather than compared as a bare number at the call site.
 const codeServerClosing = -32004
 
+// subcommand is a command run from a terminal in place of the server.
+type subcommand struct {
+	name    string
+	args    string
+	summary string
+	run     func(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error
+}
+
+var subcommands = []subcommand{
+	{"snapshot", "[flags] <destination>", "write a consistent copy of the store, for backup",
+		func(ctx context.Context, args []string, _ io.Reader, _ io.Writer) error {
+			return runSnapshot(ctx, args)
+		}},
+	{"export", "[flags]", "write the observations of named owners to stdout",
+		func(ctx context.Context, args []string, _ io.Reader, stdout io.Writer) error {
+			return runExport(ctx, args, stdout)
+		}},
+	{"import", "[flags]", "add observations written by export, read from stdin, to a store", runImport},
+}
+
 func main() {
 	ctx := context.Background()
 
-	// The snapshot subcommand is dispatched before flag parsing so its own
-	// argument is not mistaken for a server flag.
-	if len(os.Args) > 1 && os.Args[1] == "snapshot" {
-		if err := runSnapshot(ctx, os.Args[2:]); err != nil {
-			log.Fatalf("field-docket snapshot: %v", err)
+	// Subcommands are dispatched before flag parsing so their own arguments are
+	// not mistaken for server flags.
+	if len(os.Args) > 1 {
+		for _, sub := range subcommands {
+			if sub.name != os.Args[1] {
+				continue
+			}
+			if err := sub.run(ctx, os.Args[2:], os.Stdin, os.Stdout); err != nil && !errors.Is(err, flag.ErrHelp) {
+				log.Fatalf("field-docket %s: %v", sub.name, err)
+			}
+			return
 		}
-		return
 	}
 
 	flags, err := parseServeFlags(os.Args[1:])
+	if errors.Is(err, flag.ErrHelp) {
+		return
+	}
 	if err != nil {
 		log.Fatalf("field-docket: %v", err)
 	}
@@ -98,7 +127,7 @@ func openServed(ctx context.Context, t storeTarget) (*store.Store, error, error)
 	return st, nil, err
 }
 
-// How a not-a-store refusal says what is being declined, on each entry point.
+// How a not-a-store refusal says what is being declined, when serving and in snapshot.
 const (
 	serveRefusal    = "this server will not serve"
 	snapshotRefusal = "snapshot will not copy"
@@ -120,7 +149,7 @@ func (t storeTarget) notAStoreError(cause error, refusing string) error {
 
 // strandedError explains a store path whose -wal opening would delete, or
 // whose files could not be inspected to rule that out. The wording is the
-// same on both entry points, since neither opens the store.
+// same for the server and every subcommand, since none opens the store.
 func (t storeTarget) strandedError(cause error) error {
 	return fmt.Errorf("the store path %s (%s) is not opened: %w.%s",
 		shownPath(t.path), t.origin(), cause, t.permissionNote())
@@ -551,6 +580,15 @@ type storeFlags struct {
 // addStoreFlags registers the store-selecting flags on fs. The server and
 // snapshot both use it, so the two cannot come to resolve the store
 // differently.
+func addStoreFlags(fs *flag.FlagSet) *storeFlags {
+	f := addPathFlags(fs, "path to the store, taking precedence over the config's store and the default")
+	fs.BoolVar(&f.requireStore, "require-store", false,
+		"refuse the default store unless --store or the config names a store")
+	return f
+}
+
+// addPathFlags registers --config and --store on fs, describing --store with
+// storeUsage, since not every command falls back where it is absent.
 //
 // A --store with no path is an error rather than an absent flag. A client
 // registration rendering an unset variable produces one of two shapes: an
@@ -560,10 +598,10 @@ type storeFlags struct {
 // server to some other store without a word, the silent misroute the flag
 // exists to rule out. A real path beginning with a dash can be written with a
 // directory part, as ./-name.
-func addStoreFlags(fs *flag.FlagSet) *storeFlags {
+func addPathFlags(fs *flag.FlagSet, storeUsage string) *storeFlags {
 	f := &storeFlags{}
 	fs.StringVar(&f.config, "config", "", "path to the config file")
-	fs.Func("store", "path to the store, taking precedence over the config's store and the default", func(v string) error {
+	fs.Func("store", storeUsage, func(v string) error {
 		trimmed := strings.TrimSpace(v)
 		if trimmed == "" {
 			return errors.New("blank; pass a store path or omit --store")
@@ -579,16 +617,35 @@ func addStoreFlags(fs *flag.FlagSet) *storeFlags {
 		f.store = expanded
 		return nil
 	})
-	fs.BoolVar(&f.requireStore, "require-store", false,
-		"refuse the default store unless --store or the config names a store")
 	return f
+}
+
+// newServeFlagSet defines the server's flags, with usage that also names the
+// subcommands: they are dispatched before these flags are parsed, so nothing
+// else in the help would show that they exist.
+func newServeFlagSet() (*flag.FlagSet, *storeFlags) {
+	fs := flag.NewFlagSet("field-docket", flag.ContinueOnError)
+	flags := addStoreFlags(fs)
+	fs.Usage = func() {
+		var b strings.Builder
+		b.WriteString("usage: field-docket [flags]\n    serve the docket over MCP on stdio\n")
+		for _, sub := range subcommands {
+			fmt.Fprintf(&b, "       field-docket %s %s\n    %s\n", sub.name, sub.args, sub.summary)
+		}
+		b.WriteString("\nserver flags (each subcommand lists its own with --help):\n")
+		if _, werr := io.WriteString(fs.Output(), b.String()); werr != nil {
+			return
+		}
+		fs.PrintDefaults()
+	}
+	return fs, flags
 }
 
 // parseServeFlags extracts the server's flags from args, rejecting anything
 // left over.
 //
 // A leftover argument is how a mistyped subcommand arrives: it does not match
-// the snapshot dispatch in main, so it falls through to here, and accepting it
+// the dispatch in main, so it falls through to here, and accepting it
 // would start a server instead — doing nothing the operator asked for, and
 // saying nothing about it.
 //
@@ -596,13 +653,12 @@ func addStoreFlags(fs *flag.FlagSet) *storeFlags {
 // stays a pure function over its arguments and can be exercised directly,
 // without a test mutating global flag state or os.Args.
 func parseServeFlags(args []string) (storeFlags, error) {
-	fs := flag.NewFlagSet("field-docket", flag.ContinueOnError)
-	flags := addStoreFlags(fs)
+	fs, flags := newServeFlagSet()
 	if err := fs.Parse(args); err != nil {
 		return storeFlags{}, err
 	}
 	if fs.NArg() != 0 {
-		return storeFlags{}, fmt.Errorf("unexpected argument %q (the only subcommand is snapshot)", fs.Arg(0))
+		return storeFlags{}, fmt.Errorf("unexpected argument %q (field-docket --help lists the subcommands)", fs.Arg(0))
 	}
 	return *flags, nil
 }
