@@ -24,7 +24,7 @@ What the invariant forbids is a *judgment about the record* gating a write. An *
 Flag as a serious defect any change that:
 
 - Adds a column to the `observation` table referring to a judgment about the row (`adjudicated_at`, `resolved_at`, `dismissed`, `status`, and the like). The dependency direction is the invariant — a future adjudication entity references observations, never the reverse.
-- Adds a refusal, skip, dedup, or rate limit to the record path that consults the store. Rejecting malformed *input* is correct; consulting existing rows to decide whether to write is not.
+- Adds a refusal, skip, dedup, or rate limit to the record path that consults the store. Rejecting malformed *input* is correct; consulting existing rows to decide whether to write is not. The `import` subcommand is not the record path: it copies observations already recorded elsewhere, and reports each id it leaves out because the store holds it. Flag that allowance only if it reaches `Append`.
 - Weakens `TestRecordRefusesOnlyMalformedInput` by removing its **accept**-cases. A refusal-only table stays green once a state-derived refusal is added, because the new refusal fires on inputs the table calls valid — the accept-cases are what make the guard bite.
 - Weakens or removes `TestObservationCarriesNoAdjudicationState`, or the `BEFORE UPDATE`/`BEFORE DELETE` triggers.
 

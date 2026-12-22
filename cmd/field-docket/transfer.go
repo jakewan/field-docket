@@ -54,7 +54,7 @@ type transferRow struct {
 // directory it landed.
 func runExport(ctx context.Context, args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("export", flag.ContinueOnError)
-	flags := addStoreFlags(fs)
+	flags := addPathFlags(fs, "path to the store to read; required")
 	var owners []string
 	fs.Func("owner", "owner whose observations to export, the part of scope_ref before the slash; required, and may be repeated", func(v string) error {
 		// The flag parser hands over the next argument whatever it is, so an
@@ -115,7 +115,7 @@ func runExport(ctx context.Context, args []string, stdout io.Writer) error {
 // choosing. Here those come from the input and are trusted.
 func runImport(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error {
 	fs := flag.NewFlagSet("import", flag.ContinueOnError)
-	flags := addStoreFlags(fs)
+	flags := addPathFlags(fs, "path to the store to add to, which must exist; required")
 	setUsage(fs, "usage: field-docket export ... | field-docket import --store path [--config path]")
 	if err := parseWithoutArguments(fs, args); err != nil {
 		return err

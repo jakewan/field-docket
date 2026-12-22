@@ -120,7 +120,7 @@ Resolution order: the `--config` flag, then `$FIELD_DOCKET_CONFIG`, then the XDG
 
 ### Choosing the store
 
-The store is the path given by `--store`, else the config's `store`, else the default under `$XDG_STATE_HOME`. A config can be in place and still name no store — for example when a config manager declined to replace a file that sets only other keys — and then the server opens the default store. The store is append-only, so observations written to the wrong one cannot be moved out through the server. Two flags let a client's server registration rule that out:
+The store is the path given by `--store`, else the config's `store`, else the default under `$XDG_STATE_HOME`. A config can be in place and still name no store — for example when a config manager declined to replace a file that sets only other keys — and then the server opens the default store. The store is append-only, so observations written to the wrong one cannot be moved out through the server, only [copied from a terminal](#moving-observations-between-stores) and then redacted by hand. Two flags let a client's server registration rule that out:
 
 - `--store <path>` names the store on the command line, ahead of any config. A leading `~` is expanded, because a client that starts the server directly, without a shell, passes it through as written. An empty value is an error rather than a fallback, and so is one beginning with a dash, which is what a shell leaves when it drops an unset variable and the next flag takes its place; write such a path as `./-name`.
 - `--require-store` refuses the default store when neither `--store` nor the config names one. The server still starts, and both tools return the reason, naming the config file it consulted. It suits a registration shared by several machines that each choose their store in their own config.
@@ -145,6 +145,25 @@ Linux and macOS, on `amd64` and `arm64`. Those are what releases are built for.
 
 The code still compiles and runs on Windows, so `go install` works and the permission check is skipped rather than bricking the tool. Treat that as unsupported: nothing here is tested on Windows, and a docket kept on it has no permission boundary this project can describe.
 
+## Moving observations between stores
+
+Observations recorded into the wrong store can be copied to the right one from a terminal:
+
+```sh
+field-docket export --store <from> --owner <owner> | field-docket import --store <to>
+```
+
+Each keeps its id, timestamp, client name and model, so it arrives as the same observation rather than a new one. Neither command is an MCP tool.
+
+- **`export` selects by owner**, the part of `scope_ref` before the slash, matched whole and without regard to case. `--owner` is required and may be repeated; without one the command refuses rather than exporting everything. An observation whose `scope_ref` is empty or has no slash has no owner and cannot be selected.
+- **`--count`** prints how many observations match and nothing else, so you can size a copy without reading it.
+- **`import` adds nothing unless the input is a complete export.** The first line says how many observations follow, so an export that failed part way is refused.
+- **Running it again is safe.** `import` skips an observation the store already holds and reports how many it added and how many were already there. If the store holds the same id with different content, as it does after a redaction, it keeps its own, imports the rest, lists those ids and exits with an error. A rerun is also how to check that a copy is complete: it should import 0, with every observation already present and none differing.
+
+Both need `--store`, never fall back to the config's store or the default, and refuse a store the server would refuse. `import` needs a store that already exists. Opening either store brings its schema up to the binary's version, as [Backups](#backups) describes.
+
+This is a copy: the originals stay where they were until you [redact them](#observations-are-stored-in-the-clear). Pipe the two commands together rather than saving the export, since a saved file holds observation text with whatever permissions your shell gives it.
+
 ## Backups
 
 `field-docket snapshot <path>` writes a consistent single-file copy of the store, suitable for backup. It finds the store the way the server does and takes the same `--config`, `--store` and `--require-store` flags. It refuses a path where no store exists, and one that holds no store — an empty file, another program's database, a file that is not a database at all, or a path that is not a regular file — and one whose `-wal` opening would delete, rather than changing it or copying it over the destination. A store is recognized by the application ID field-docket writes into its header or, for a store written before field-docket did, by its schema. That catches a mistyped path only until something opens it: once a server has started on the same typo, a store exists there and is snapshotted like any other.
@@ -165,7 +184,7 @@ Instead, with the store path at, say, `~/.local/state/field-docket/field-docket.
 
 For a store path that is a symbolic link, the files in steps 2 and 3 are the ones beside the file the link leads to, since those are the files SQLite uses: once step 2 has moved that file, the link leads nowhere, and `cp` may refuse to write through it.
 
-The restored docket holds only what the snapshot held. Observations recorded after the snapshot was taken are not in it, and field-docket cannot merge them back; they are kept only in the directory you moved aside. To keep a readable copy of them, snapshot that store to a new path — `field-docket snapshot --store aside/field-docket.db <new path>` — never to the backup you restored from, since `snapshot` replaces its destination.
+The restored docket holds only what the snapshot held. Observations recorded after the snapshot was taken are not in it, and are kept only in the directory you moved aside; [`export` and `import`](#moving-observations-between-stores) can copy back the ones that have an owner. To keep a readable copy of them, snapshot that store to a new path — `field-docket snapshot --store aside/field-docket.db <new path>` — never to the backup you restored from, since `snapshot` replaces its destination.
 
 ## Project
 

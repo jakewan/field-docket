@@ -577,8 +577,17 @@ type storeFlags struct {
 }
 
 // addStoreFlags registers the store-selecting flags on fs. The server and
-// every subcommand use it, so they cannot come to resolve the store
+// snapshot both use it, so the two cannot come to resolve the store
 // differently.
+func addStoreFlags(fs *flag.FlagSet) *storeFlags {
+	f := addPathFlags(fs, "path to the store, taking precedence over the config's store and the default")
+	fs.BoolVar(&f.requireStore, "require-store", false,
+		"refuse the default store unless --store or the config names a store")
+	return f
+}
+
+// addPathFlags registers --config and --store on fs, describing --store with
+// storeUsage, since not every command falls back where it is absent.
 //
 // A --store with no path is an error rather than an absent flag. A client
 // registration rendering an unset variable produces one of two shapes: an
@@ -588,10 +597,10 @@ type storeFlags struct {
 // server to some other store without a word, the silent misroute the flag
 // exists to rule out. A real path beginning with a dash can be written with a
 // directory part, as ./-name.
-func addStoreFlags(fs *flag.FlagSet) *storeFlags {
+func addPathFlags(fs *flag.FlagSet, storeUsage string) *storeFlags {
 	f := &storeFlags{}
 	fs.StringVar(&f.config, "config", "", "path to the config file")
-	fs.Func("store", "path to the store, taking precedence over the config's store and the default", func(v string) error {
+	fs.Func("store", storeUsage, func(v string) error {
 		trimmed := strings.TrimSpace(v)
 		if trimmed == "" {
 			return errors.New("blank; pass a store path or omit --store")
@@ -607,8 +616,6 @@ func addStoreFlags(fs *flag.FlagSet) *storeFlags {
 		f.store = expanded
 		return nil
 	})
-	fs.BoolVar(&f.requireStore, "require-store", false,
-		"refuse the default store unless --store or the config names a store")
 	return f
 }
 

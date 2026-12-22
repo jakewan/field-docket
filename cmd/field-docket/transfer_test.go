@@ -104,6 +104,13 @@ func TestExportRefusesWithoutAnOwner(t *testing.T) {
 			}
 		})
 	}
+
+	// The store refuses a missing owner too. This is the command's own refusal,
+	// which comes before any store is touched and names the flag to pass.
+	err := runExport(context.Background(), []string{"--store", src}, &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), "--owner is required") {
+		t.Errorf("export without --owner = %v, want a refusal naming the flag", err)
+	}
 }
 
 // TestTransferRequiresAnExplicitStore holds both commands to naming their
