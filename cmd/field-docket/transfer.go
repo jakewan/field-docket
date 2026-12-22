@@ -157,7 +157,8 @@ func runImport(ctx context.Context, args []string, stdin io.Reader, stdout io.Wr
 		return err
 	}
 	if source == destination {
-		return fmt.Errorf("the export came from %s, the same store --store names here; nothing was imported", shownPath(target.path))
+		return fmt.Errorf("the export came from %s, the same store --store names here; nothing was imported "+
+			"(if they are different stores on machines cloned from one image, export from a snapshot of the source instead)", shownPath(target.path))
 	}
 
 	return withNamedStore(ctx, target, "import will not write to", func(st *store.Store) error {
@@ -229,7 +230,9 @@ func resolveNamedStore(ctx context.Context, flags storeFlags, refusing string) (
 // storeIdentity names the database at path without revealing where it is, so
 // an export does not carry a path from the machine it was made on. The host is
 // part of it because an export can be piped to another machine, whose files are
-// numbered separately.
+// numbered separately. Machines cloned from one image can still agree on all
+// of it, which refuses a copy that was safe rather than passing one that was
+// not; a snapshot is a new file, and so gets past it.
 func storeIdentity(path string) (string, error) {
 	file, err := fileIdentity(path)
 	if err != nil {
