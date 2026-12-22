@@ -283,6 +283,11 @@ func TestImportRefusesTheStoreTheExportCameFrom(t *testing.T) {
 			t.Fatalf("symlink: %v", err)
 		}
 		paths["symbolic link"] = link
+		hard := filepath.Join(dir, "hard.db")
+		if err := os.Link(src, hard); err != nil {
+			t.Fatalf("hard link: %v", err)
+		}
+		paths["hard link"] = hard
 	}
 	for name, path := range paths {
 		var out bytes.Buffer

@@ -12,7 +12,6 @@ import (
 	"io"
 	"log"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -229,18 +228,18 @@ func resolveNamedStore(ctx context.Context, flags storeFlags, refusing string) (
 
 // storeIdentity names the database at path without revealing where it is, so
 // an export does not carry a path from the machine it was made on. The host is
-// part of it because an export can be piped to another machine, where the same
-// path is a different store.
+// part of it because an export can be piped to another machine, whose files are
+// numbered separately.
 func storeIdentity(path string) (string, error) {
-	real, err := filepath.EvalSymlinks(displayPath(path))
+	file, err := fileIdentity(path)
 	if err != nil {
-		return "", fmt.Errorf("resolving store path: %w", err)
+		return "", fmt.Errorf("identifying the store: %w", err)
 	}
 	host, err := os.Hostname()
 	if err != nil {
 		return "", fmt.Errorf("reading the host name: %w", err)
 	}
-	sum := sha256.Sum256([]byte(host + "\x00" + real))
+	sum := sha256.Sum256([]byte(host + "\x00" + file))
 	return hex.EncodeToString(sum[:]), nil
 }
 
@@ -251,7 +250,7 @@ func tallyOwners(owners []string, records []store.Record) (string, error) {
 	counts := map[string]int{}
 	for _, r := range records {
 		owner, _, _ := strings.Cut(r.ScopeRef, "/")
-		counts[owner]++
+		counts[strings.TrimSpace(owner)]++
 	}
 	unique := slices.Compact(slices.Sorted(slices.Values(owners)))
 	parts := make([]string, 0, len(unique))

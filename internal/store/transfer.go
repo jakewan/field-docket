@@ -36,6 +36,10 @@ func NormalizeOwner(owner string) (string, error) {
 // wrong here, where what is selected is bound for another store: no owners is
 // an error. The comparison is exact rather than LIKE, in which an owner's
 // underscore would match any character.
+//
+// Whitespace around the stored owner is ignored. The recorder trims a scope_ref
+// only at its ends, so "acme /widgets" is stored as it stands, and an exact
+// match would leave it behind without saying so.
 func ownerPredicate(owners []string) (string, []any, error) {
 	if len(owners) == 0 {
 		return "", nil, errors.New("no owner was given to select observations by")
@@ -50,7 +54,7 @@ func ownerPredicate(owners []string) (string, []any, error) {
 	}
 	marks := strings.TrimSuffix(strings.Repeat("?, ", len(args)), ", ")
 	return ` WHERE instr(scope_ref, '/') > 0
-		AND substr(scope_ref, 1, instr(scope_ref, '/') - 1) IN (` + marks + `)`, args, nil
+		AND trim(substr(scope_ref, 1, instr(scope_ref, '/') - 1), char(9, 10, 11, 12, 13, 32)) IN (` + marks + `)`, args, nil
 }
 
 // ExportOwners returns every observation belonging to one of owners, oldest
