@@ -302,6 +302,18 @@ func TestImportRefusesTheStoreTheExportCameFrom(t *testing.T) {
 	if strings.Contains(exported, src) {
 		t.Error("the export carries the path of the store it came from")
 	}
+
+	// Machines cloned from one image can hold different stores that look like
+	// this one, and the refusal offers a snapshot as the way past it.
+	snapshot := filepath.Join(dir, "snapshot.db")
+	if err := runSnapshot(context.Background(), []string{"--store", src, snapshot}); err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	var out bytes.Buffer
+	if err := runImport(context.Background(), []string{"--store", src},
+		strings.NewReader(exportFrom(t, "--store", snapshot, "--owner", "acme")), &out); err != nil {
+		t.Errorf("import of a snapshot's export: %v", err)
+	}
 }
 
 // TestExportRefusesAnOwnerWithNoObservations covers a mistyped owner. Exported

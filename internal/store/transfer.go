@@ -3,22 +3,61 @@ package store
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"modernc.org/sqlite"
 )
 
-// NormalizeOwner returns owner in the form a stored scope_ref carries it, or
-// an error where it could not be the owner part of one.
+// ownerFunction makes OwnerOf callable from SQL. Selection has to agree with
+// the owner a caller names on what counts as white space and case, and SQLite's
+// own trim and lower know only ASCII: a row they read differently would be
+// left out of an export and of the count that checks it alike.
+const ownerFunction = "field_docket_owner_of"
+
+func init() {
+	// The driver adds the function to every connection opened after this.
+	sqlite.MustRegisterDeterministicScalarFunction(ownerFunction, 1,
+		func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+			scopeRef, ok := args[0].(string)
+			if !ok {
+				return nil, fmt.Errorf("%s: scope_ref is %T, not text", ownerFunction, args[0])
+			}
+			return OwnerOf(scopeRef), nil
+		})
+}
+
+// OwnerOf returns the owner a scope_ref names, the part before its first slash,
+// or "" where it names none.
+//
+// White space around it is dropped. The recorder trims a scope_ref only at its
+// ends, so "acme /widgets" is stored as it stands, and reading it as another
+// owner would leave it behind without saying so.
+func OwnerOf(scopeRef string) string {
+	owner, _, found := strings.Cut(scopeRef, "/")
+	if !found {
+		return ""
+	}
+	return foldOwner(owner)
+}
+
+func foldOwner(owner string) string {
+	return strings.ToLower(strings.TrimSpace(owner))
+}
+
+// NormalizeOwner returns owner in the form OwnerOf gives, or an error where it
+// could not be the owner part of a scope_ref.
 //
 // A repository or a joined list is refused because it would almost always
 // select nothing and say so as a count of zero, which reads as "no
 // observations left to move" to whoever is about to delete the originals.
 func NormalizeOwner(owner string) (string, error) {
-	owner = strings.ToLower(strings.TrimSpace(owner))
+	owner = foldOwner(owner)
 	switch {
 	case owner == "":
 		return "", errors.New("the owner is blank; name the owner part of an owner/repo scope_ref")
@@ -28,18 +67,14 @@ func NormalizeOwner(owner string) (string, error) {
 	return owner, nil
 }
 
-// ownerPredicate selects observations whose scope_ref has one of owners before
-// its first slash.
+// ownerPredicate selects observations whose scope_ref names one of owners, as
+// OwnerOf reads it.
 //
 // It is separate from Filter because the two read an absent value in opposite
 // ways. An empty Filter matches everything, which is right for a review and
 // wrong here, where what is selected is bound for another store: no owners is
 // an error. The comparison is exact rather than LIKE, in which an owner's
 // underscore would match any character.
-//
-// Whitespace around the stored owner is ignored. The recorder trims a scope_ref
-// only at its ends, so "acme /widgets" is stored as it stands, and an exact
-// match would leave it behind without saying so.
 func ownerPredicate(owners []string) (string, []any, error) {
 	if len(owners) == 0 {
 		return "", nil, errors.New("no owner was given to select observations by")
@@ -53,8 +88,7 @@ func ownerPredicate(owners []string) (string, []any, error) {
 		args = append(args, owner)
 	}
 	marks := strings.TrimSuffix(strings.Repeat("?, ", len(args)), ", ")
-	return ` WHERE instr(scope_ref, '/') > 0
-		AND trim(substr(scope_ref, 1, instr(scope_ref, '/') - 1), char(9, 10, 11, 12, 13, 32)) IN (` + marks + `)`, args, nil
+	return ` WHERE ` + ownerFunction + `(scope_ref) IN (` + marks + `)`, args, nil
 }
 
 // ExportOwners returns every observation belonging to one of owners, oldest

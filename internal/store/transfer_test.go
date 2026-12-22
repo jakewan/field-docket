@@ -35,7 +35,7 @@ func TestOwnerSelectionMatchesTheWholeOwner(t *testing.T) {
 	st := newStore(t)
 	refs := []string{
 		"acme/widgets", "acme/nested/path", "acme-labs/x", "acmecorp/x", "acxme/x",
-		"other/acme", "a_me/x", "%/x", "acme", "/acme", "", "spaced /x", "spaced/y", "\tspaced\t/z",
+		"other/acme", "a_me/x", "%/x", "acme", "/acme", "", "spaced /x", "spaced/y", "\tspaced\t/z", "spaced\u00a0/nbsp",
 	}
 	for _, ref := range refs {
 		o := sample("any")
@@ -64,8 +64,8 @@ func TestOwnerSelectionMatchesTheWholeOwner(t *testing.T) {
 		// The recorder trims a scope_ref only at its ends, so space before the
 		// slash is stored. It is the same owner, and leaving the row behind would
 		// say nothing.
-		{[]string{"spaced"}, []string{"spaced /x", "spaced/y", "\tspaced\t/z"}},
-		{[]string{"spaced "}, []string{"spaced /x", "spaced/y", "\tspaced\t/z"}},
+		{[]string{"spaced"}, []string{"spaced /x", "spaced/y", "\tspaced\t/z", "spaced\u00a0/nbsp"}},
+		{[]string{"spaced "}, []string{"spaced /x", "spaced/y", "\tspaced\t/z", "spaced\u00a0/nbsp"}},
 		{[]string{"nobody"}, nil},
 	}
 	for _, tt := range tests {

@@ -249,8 +249,7 @@ func storeIdentity(path string) (string, error) {
 func tallyOwners(owners []string, records []store.Record) (string, error) {
 	counts := map[string]int{}
 	for _, r := range records {
-		owner, _, _ := strings.Cut(r.ScopeRef, "/")
-		counts[strings.TrimSpace(owner)]++
+		counts[store.OwnerOf(r.ScopeRef)]++
 	}
 	unique := slices.Compact(slices.Sorted(slices.Values(owners)))
 	parts := make([]string, 0, len(unique))
