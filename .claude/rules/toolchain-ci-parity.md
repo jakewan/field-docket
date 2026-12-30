@@ -28,6 +28,10 @@ The two spellings differ and that is not drift: mise pins a bare patch, both wor
 
 **Nothing detects a mismatch between a `mise.toml` pin and its workflow input.** Dependabot bumps an action's `uses:` SHA, never its inputs, and the weekly `toolchain-report` job in `.github/workflows/toolchain.yml` reads `mise.toml` alone — so bumping the mise pin and forgetting the workflow leaves that report green the following week while the drift stands. The report prompts the bump; nothing prompts the other half of it. Review is the only guard, which is why this is written down rather than left to a gate.
 
+## cosign is pinned by two workflows
+
+`sigstore/cosign-installer` appears in the `release-config` job of `.github/workflows/ci.yml` and in `.github/workflows/release.yml`, at the same SHA. The CI job signs a snapshot to show that the release's `signs:` arguments work with the cosign a release installs, so a split pin would leave that check passing for a version no release uses. The same job fails when the two differ: move both in one commit.
+
 ## go.mod `go` directive tracks the mise Go pin
 
 CI installs Go via `actions/setup-go` with `go-version-file: go.mod`, so the `go` directive in `go.mod` — not `mise.toml` — chooses the CI toolchain. Pin it to the same patch version as the `go` pin in `mise.toml`:
@@ -53,7 +57,7 @@ Every other gate passes, so a bump verified with anything less looks clean. A ne
 
 `internal/server.serverVersion` is injected by the `justfile`'s `-ldflags -X` (local and `just install` builds) and by `.goreleaser.yaml`'s `ldflags` (release builds). Both name the symbol as a fully-qualified string, so **a rename or a package move must be made in both** — otherwise one path silently reverts to the `"dev"` default.
 
-Nothing type-checks that string. The Go linker ignores an `-X` naming a symbol that does not exist, and a unit test asserting the handshake reports the variable's value passes whatever the `-X` says. `goreleaser check` is a config syntax linter and does not resolve it either. The only real guard is the `release-config` job's snapshot **build** in `.github/workflows/ci.yml`, which resolves the symbol for real — which is why that job's paths filter includes `**/*.go` and `go.mod`, not just the release-config files.
+Nothing type-checks that string. The Go linker ignores an `-X` naming a symbol that does not exist, and a unit test asserting the handshake reports the variable's value passes whatever the `-X` says. `goreleaser check` is a config syntax linter and does not resolve it either, and the `release-config` job's snapshot build in `.github/workflows/ci.yml` links the same way, so it passes too. **Nothing detects the mismatch**: after a rename or a move, start a release-style build and confirm that the `serverInfo.version` in its MCP `initialize` response is not `"dev"`.
 
 ## mise.lock moves with every mise.toml pin
 

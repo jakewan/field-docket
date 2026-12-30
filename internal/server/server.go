@@ -46,10 +46,9 @@ const (
 // which derives the value from git describe); the "dev" default marks a build
 // produced without that injection (plain go build, go test, go install).
 //
-// No unit test can guard the injection: asserting that the handshake reports
+// Nothing guards the injection. A unit test asserting that the handshake reports
 // this variable's value holds whatever the -X path says, and the linker ignores
-// an -X naming a symbol that does not exist. The guard is the release-config
-// snapshot build in CI, which resolves the symbol for real.
+// an -X naming a symbol that does not exist, so a release build passes too.
 var serverVersion = "dev"
 
 // scopeKinds is the recommended vocabulary published in the tool schema.

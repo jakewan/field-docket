@@ -39,9 +39,9 @@ jobs:
               - 'go.sum'
               - '.golangci.yml'
               - '.github/workflows/ci.yml'
-            # Includes Go sources and go.mod so a rename of the serverVersion
-            # symbol or the cmd/ path (which the snapshot build resolves) trips
-            # the gate, not just edits to the release config files themselves.
+            # Includes Go sources and go.mod because the snapshot compiles the cmd/
+            # path for every release target, so an edit there can break a release
+            # without touching the release config files themselves.
             release_config:
               - '**/*.go'
               - 'go.mod'
@@ -99,12 +99,19 @@ jobs:
           version: v2.16.0
 
   # Validate the release config on PRs that could affect it. `goreleaser check`
-  # is only a syntax linter, so a snapshot *build* follows — it resolves the
-  # ldflags serverVersion symbol and so catches a rename that `check` alone would
-  # pass and a real release would fail on. No --single-target: the local
-  # `just release-check` keeps that for speed, and CI is where the full release
-  # matrix is worth exercising. Make this a required check so a red result blocks
-  # (the `if:` skip-passing covers unrelated PRs, like the go jobs).
+  # is only a syntax linter, so a snapshot follows, which compiles and archives the
+  # full release matrix; the local `just release-check` builds a single target for
+  # speed. Neither catches a renamed serverVersion: the linker ignores
+  # an -X naming a symbol that does not exist, so the binary would report "dev".
+  #
+  # It also signs that snapshot, which checks the `signs:` arguments against the
+  # cosign a release installs. `--yes` has a check of its own, since the test uses
+  # no public service and so gives cosign nothing to ask about. Not covered: the
+  # keyless login, Sigstore's public log, the clean-checkout check, the release
+  # notes, publishing, and release.yml's own steps and permissions.
+  #
+  # Make this a required check so a red result blocks (the `if:` skip-passing
+  # covers unrelated PRs, like the go jobs).
   release-config:
     needs: detect-changes
     if: needs.detect-changes.outputs.release_config == 'true'
@@ -126,6 +133,54 @@ jobs:
           install-only: true
           version: "v2.20.6"
 
+      # Keep this pin equal to the one in release.yml; a step below checks it.
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      # The signing check below proves nothing about a release that installs a
+      # different cosign, and a Dependabot branch can move one pin alone.
+      - name: Check that CI and releases pin the same cosign
+        run: |
+          pin() { grep -oE 'sigstore/cosign-installer@[0-9a-f]{40}' "$1"; }
+          ci=$(pin .github/workflows/ci.yml) || { echo "::error::No cosign pin found in ci.yml"; exit 1; }
+          release=$(pin .github/workflows/release.yml) || { echo "::error::No cosign pin found in release.yml"; exit 1; }
+          if [ "$ci" != "$release" ]; then
+            echo "::error::ci.yml and release.yml pin different cosign installers; move both to the same commit"
+            exit 1
+          fi
+
+      # The snapshot below signs without `--yes` too, where a release would abort at
+      # cosign's prompt; .goreleaser.yaml says why.
+      - name: Check that signing answers cosign's prompt
+        run: |
+          yq -e '[.signs[] | select(.cmd == "cosign") | .args | any_c(. == "--yes")] | (length > 0 and all)' .goreleaser.yaml ||
+            { echo "::error::a cosign entry under signs: in .goreleaser.yaml lacks --yes"; exit 1; }
+
       - run: goreleaser check
 
-      - run: goreleaser build --snapshot --clean
+      # Signs with a throwaway key in place of the keyless login. cosign fills each
+      # flag it is not given from a COSIGN_ variable (BindViper in its
+      # cmd/cosign/cli/options), so the release's own `signs:` block runs unchanged.
+      # The signing config names no services, which keeps the test signature off
+      # Sigstore's public log. If cosign stopped reading COSIGN_KEY, the verify
+      # step would fail; if it stopped reading only COSIGN_SIGNING_CONFIG, the
+      # signature would reach that log, and the log-entry check would fail. The
+      # empty password stops cosign prompting for one.
+      - name: Build and sign a snapshot
+        env:
+          COSIGN_PASSWORD: ""
+        run: |
+          cosign generate-key-pair --output-key-prefix "$RUNNER_TEMP/snapshot"
+          cosign signing-config create --out "$RUNNER_TEMP/signing-config.json"
+          COSIGN_KEY="$RUNNER_TEMP/snapshot.key" \
+          COSIGN_SIGNING_CONFIG="$RUNNER_TEMP/signing-config.json" \
+            goreleaser release --snapshot --clean
+
+      - name: Verify the snapshot signature
+        run: |
+          cosign verify-blob \
+            --bundle dist/checksums.txt.sigstore.json \
+            --key "$RUNNER_TEMP/snapshot.pub" \
+            --insecure-ignore-tlog \
+            dist/checksums.txt
+          jq -e '(.verificationMaterial.tlogEntries // []) == []' dist/checksums.txt.sigstore.json ||
+            { echo "::error::the test signature was written to a transparency log"; exit 1; }

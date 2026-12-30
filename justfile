@@ -13,10 +13,9 @@ default:
 
 # The -ldflags below injects internal/server.serverVersion — the SAME symbol
 # .goreleaser.yaml injects at release time. A rename of that symbol must be
-# changed in BOTH places, or one path silently reverts to "dev". Neither a unit
-# test nor `goreleaser check` catches that: the linker ignores an -X naming a
-# symbol that does not exist. The CI release-config job's snapshot build is the
-# guard, because it resolves the symbol for real.
+# changed in BOTH places, or one path silently reverts to "dev". Nothing
+# catches that, no unit test and no release build: the linker ignores an -X naming
+# a symbol that does not exist.
 
 # Build the binary
 build:
@@ -88,11 +87,9 @@ vuln:
 toolchain-outdated:
     mise outdated --bump --local
 
-# Mirrors the CI gate. --snapshot skips cosign signing and never runs provenance
-# (CI-only, OIDC-bound), so this proves the build, not the hardening.
-# --single-target keeps the local loop fast; it still resolves the ldflags
-# symbol, which is what this guards. CI runs the same build across the full
-# release matrix.
+# `goreleaser build` has no signing or provenance step, so this proves the build
+# alone. --single-target keeps the local loop fast; CI's release-config job builds
+# the full release matrix and also signs with a throwaway key.
 
 # Validate release config and dry-run a snapshot build
 release-check:

@@ -50,7 +50,7 @@ field-docket holds no credentials of its own. It authenticates to nothing, reads
 
 - **Dependencies and the standard library are scanned for known vulnerabilities.** [`govulncheck`](https://pkg.go.dev/golang.org/x/vuln/cmd/govulncheck) runs on every pull request, on pushes to `main`, and weekly on a schedule. It reports advisories whose vulnerable symbols are reachable from this code. The scan is **advisory, not blocking** — it is not a required status check, so it informs review rather than gating merges.
 - **Build-time dependencies are checksum-verified.** Go modules are verified against the checksum database and `go.sum`, re-hashed in CI by `go mod verify`, and held tidy by `go mod tidy -diff` so entries no longer required cannot linger. `govulncheck` itself is a `go.mod` tool dependency, so the scanner is covered by the same verification as everything else.
-- **CI pins its own toolchain; `mise.lock` covers local development.** Tool versions live in `mise.toml` with their resolved download URLs and checksums in the committed `mise.lock`, and `mise install` verifies against it — but no CI job installs through mise, so the lockfile governs a contributor's machine rather than the build. CI pins independently: Go comes from `go.mod` via `actions/setup-go`, golangci-lint and GoReleaser from their actions' explicit `version:` inputs. Read the lockfile as reproducibility for local work, not as a control on the published artifacts.
+- **CI pins its own toolchain; `mise.lock` covers local development.** Tool versions live in `mise.toml` with their resolved download URLs and checksums in the committed `mise.lock`, and `mise install` verifies against it — but no CI job installs through mise, so the lockfile governs a contributor's machine rather than the build. CI pins independently: Go comes from `go.mod` via `actions/setup-go`, golangci-lint and GoReleaser from their actions' explicit `version:` inputs, and cosign from the default version of its installer action at the pinned commit. Read the lockfile as reproducibility for local work, not as a control on the published artifacts.
 - **Actions are pinned by commit digest.** Every `uses:` in every workflow names a full commit SHA with the version as a trailing comment — a tag can be repointed, a commit SHA cannot.
 - **Update automation covers Go modules and GitHub Actions.** Dependabot watches both weekly, and bumps the action SHAs along with their version comments.
 - **The mise toolchain is reviewed manually.** No update bot covers `mise.toml`, so the **Toolchain currency** workflow checks the pins against upstream weekly and **fails when any is behind**. The deliberate failure is what surfaces the report at all, since `mise outdated` exits 0 whether or not a pin has moved. A red run therefore means one of three things, and its annotation says which: a pin is behind and is named, or mise could not report, or its output could not be processed. Read the last two as the reporter having failed rather than as a verdict about the pins — and note that the report is not able to detect a change in mise's own output schema, which would make it fall quiet rather than loud, so a run that stops failing across a mise upgrade is worth distrusting. GitHub notifies you about workflow runs *you* triggered, on every completed run unless you select the "only notify for failed workflows" option, and for a scheduled run the person notified is the workflow's creator — or whoever last changed its cron or re-enabled it. Keeping this report in its own workflow rather than alongside the scan above is what lets a red result name which of the two fired, since the run list identifies a run by its workflow. It blocks nothing (neither workflow is a required check). `just toolchain-outdated` runs the same query locally, against whatever mise is on your `PATH` rather than the pinned one, and it reports without failing. The pinned version of mise itself lives in that workflow rather than in `mise.toml`, so nothing reports it; it moves only when a maintainer moves it.
@@ -60,6 +60,28 @@ This describes a detector paired with a human response, not a project that is co
 
 ## Releases
 
-Release artifacts are built by GoReleaser on a pushed `v*` tag. The checksums file is signed with [cosign](https://docs.sigstore.dev/) keyless signing — no managed keys; the certificate is bound to the release workflow's OIDC identity, so verification uses `--certificate-identity-regexp` and `--certificate-oidc-issuer`. SLSA build provenance is attested over the published archives and checksums.
+Release artifacts are built by GoReleaser on a pushed `v*` tag. The checksums file is signed with [cosign](https://docs.sigstore.dev/) keyless signing — no managed keys; the certificate is bound to the release workflow's OIDC identity. The signature and certificate ship together as `checksums.txt.sigstore.json`. SLSA build provenance is attested over the published archives and checksums.
+
+To verify a download, put `checksums.txt` and `checksums.txt.sigstore.json` beside the archive and run this with cosign 3, replacing `<tag>` with the release's tag, such as `v0.1.0`. It checks that this repository's release workflow signed the checksums. These commands are for a Linux or macOS shell.
+
+```sh
+cosign verify-blob \
+  --bundle checksums.txt.sigstore.json \
+  --certificate-identity "https://github.com/jakewan/field-docket/.github/workflows/release.yml@refs/tags/<tag>" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  checksums.txt
+```
+
+Only if that prints `Verified OK`, check the archive before extracting it, replacing `<archive>` with its exact file name. It must print `OK`. On Linux:
+
+```sh
+awk '$2 == "<archive>"' checksums.txt | sha256sum --check
+```
+
+On macOS:
+
+```sh
+awk '$2 == "<archive>"' checksums.txt | shasum -a 256 --check
+```
 
 The binary is built with `CGO_ENABLED=0`. The SQLite implementation is [`modernc.org/sqlite`](https://pkg.go.dev/modernc.org/sqlite), a pure-Go translation rather than a cgo binding — so a release carries no C toolchain into the build and links no system SQLite. That choice is what makes the cross-compiled matrix buildable at all, and it also means SQLite advisories reach this project through a Go module version rather than through the host's system libraries.
