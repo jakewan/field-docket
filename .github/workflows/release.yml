@@ -30,8 +30,9 @@ jobs:
         with:
           go-version-file: go.mod
 
-      # Keep this pin equal to the one in ci.yml's release-config job, which is
-      # where a cosign update that breaks signing shows up before a release.
+      # Keep this pin equal to the one in ci.yml's release-config job, which checks
+      # that they match and is where a cosign update that breaks signing shows up
+      # before a release.
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       # install-only so the steps below can call goreleaser directly. Exact-pinned

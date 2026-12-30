@@ -30,7 +30,7 @@ The two spellings differ and that is not drift: mise pins a bare patch, both wor
 
 ## cosign is pinned by two workflows
 
-`sigstore/cosign-installer` appears in the `release-config` job of `.github/workflows/ci.yml` and in `.github/workflows/release.yml`, at the same SHA. The CI job signs a snapshot to show that the release's `signs:` arguments work with the cosign a release installs, so a split pin leaves that check passing for a version no release uses. Nothing detects the mismatch: move both in one commit, and on a Dependabot bump confirm the diff touches both files.
+`sigstore/cosign-installer` appears in the `release-config` job of `.github/workflows/ci.yml` and in `.github/workflows/release.yml`, at the same SHA. The CI job signs a snapshot to show that the release's `signs:` arguments work with the cosign a release installs, so a split pin would leave that check passing for a version no release uses. The same job fails when the two differ: move both in one commit.
 
 ## go.mod `go` directive tracks the mise Go pin
 

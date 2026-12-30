@@ -133,9 +133,20 @@ jobs:
           install-only: true
           version: "v2.20.6"
 
-      # Keep this pin equal to the one in release.yml, or the check signs with a
-      # different cosign than a release does.
+      # Keep this pin equal to the one in release.yml; a step below checks it.
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      # The signing check below proves nothing about a release that installs a
+      # different cosign, and a Dependabot branch can move one pin alone.
+      - name: Check that CI and releases pin the same cosign
+        run: |
+          pin() { grep -oE 'sigstore/cosign-installer@[0-9a-f]{40}' "$1"; }
+          ci=$(pin .github/workflows/ci.yml) || { echo "::error::No cosign pin found in ci.yml"; exit 1; }
+          release=$(pin .github/workflows/release.yml) || { echo "::error::No cosign pin found in release.yml"; exit 1; }
+          if [ "$ci" != "$release" ]; then
+            echo "::error::ci.yml and release.yml pin different cosign installers; move both to the same commit"
+            exit 1
+          fi
 
       - run: goreleaser check
 
