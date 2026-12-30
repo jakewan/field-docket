@@ -99,16 +99,16 @@ jobs:
           version: v2.16.0
 
   # Validate the release config on PRs that could affect it. `goreleaser check`
-  # is only a syntax linter, so a snapshot follows — its *build* resolves the
-  # ldflags serverVersion symbol and so catches a rename that `check` alone would
-  # pass and a real release would fail on. It builds the full release matrix; the
-  # local `just release-check` builds a single target for speed.
+  # is only a syntax linter, so a snapshot follows, which compiles and archives the
+  # full release matrix; the local `just release-check` builds a single target for
+  # speed. Neither catches a renamed serverVersion: the linker ignores
+  # an -X naming a symbol that does not exist, so the binary would report "dev".
   #
   # It also signs that snapshot, which checks the `signs:` arguments against the
-  # cosign a release installs, except `--yes`: the
-  # test uses no public service, so cosign has nothing to ask about. Nor does it
-  # cover the keyless login, Sigstore's public log, the clean-checkout check, the
-  # release notes, publishing, or release.yml's own steps and permissions.
+  # cosign a release installs. `--yes` has a check of its own, since the test uses
+  # no public service and so gives cosign nothing to ask about. Not covered: the
+  # keyless login, Sigstore's public log, the clean-checkout check, the release
+  # notes, publishing, and release.yml's own steps and permissions.
   #
   # Make this a required check so a red result blocks (the `if:` skip-passing
   # covers unrelated PRs, like the go jobs).
@@ -148,6 +148,13 @@ jobs:
             exit 1
           fi
 
+      # The snapshot below signs without `--yes` too, where a release would abort at
+      # cosign's prompt; .goreleaser.yaml says why.
+      - name: Check that signing answers cosign's prompt
+        run: |
+          yq -e '[.signs[] | select(.cmd == "cosign") | .args | any_c(. == "--yes")] | (length > 0 and all)' .goreleaser.yaml ||
+            { echo "::error::a cosign entry under signs: in .goreleaser.yaml lacks --yes"; exit 1; }
+
       - run: goreleaser check
 
       # Signs with a throwaway key in place of the keyless login. cosign fills each
@@ -156,8 +163,8 @@ jobs:
       # The signing config names no services, which keeps the test signature off
       # Sigstore's public log. If cosign stopped reading COSIGN_KEY, the verify
       # step would fail; if it stopped reading only COSIGN_SIGNING_CONFIG, the
-      # check could pass while writing to that log. The empty password stops
-      # cosign prompting for one.
+      # signature would reach that log, and the log-entry check would fail. The
+      # empty password stops cosign prompting for one.
       - name: Build and sign a snapshot
         env:
           COSIGN_PASSWORD: ""
@@ -175,3 +182,5 @@ jobs:
             --key "$RUNNER_TEMP/snapshot.pub" \
             --insecure-ignore-tlog \
             dist/checksums.txt
+          jq -e '(.verificationMaterial.tlogEntries // []) == []' dist/checksums.txt.sigstore.json ||
+            { echo "::error::the test signature was written to a transparency log"; exit 1; }

@@ -59,8 +59,9 @@ signs:
       - "${artifact}"
       # Some cosign 3 versions ask before using Sigstore's public services
       # (ConfirmPrivacyStatement in cmd/cosign/cli/signcommon). A release has no
-      # terminal to answer from, so without this it would abort. CI cannot show it
-      # missing: its test uses no public service, so cosign never asks.
+      # terminal to answer from, so without this it would abort. CI's test signature uses
+      # no public service, so cosign never asks there; release-config checks for
+      # this argument by name instead.
       - "--yes"
     artifacts: checksum
     output: true

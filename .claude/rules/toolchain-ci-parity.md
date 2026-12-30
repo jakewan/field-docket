@@ -57,7 +57,7 @@ Every other gate passes, so a bump verified with anything less looks clean. A ne
 
 `internal/server.serverVersion` is injected by the `justfile`'s `-ldflags -X` (local and `just install` builds) and by `.goreleaser.yaml`'s `ldflags` (release builds). Both name the symbol as a fully-qualified string, so **a rename or a package move must be made in both** — otherwise one path silently reverts to the `"dev"` default.
 
-Nothing type-checks that string. The Go linker ignores an `-X` naming a symbol that does not exist, and a unit test asserting the handshake reports the variable's value passes whatever the `-X` says. `goreleaser check` is a config syntax linter and does not resolve it either. The only real guard is the `release-config` job's snapshot **build** in `.github/workflows/ci.yml`, which resolves the symbol for real — which is why that job's paths filter includes `**/*.go` and `go.mod`, not just the release-config files.
+Nothing type-checks that string. The Go linker ignores an `-X` naming a symbol that does not exist, and a unit test asserting the handshake reports the variable's value passes whatever the `-X` says. `goreleaser check` is a config syntax linter and does not resolve it either, and the `release-config` job's snapshot build in `.github/workflows/ci.yml` links the same way, so it passes too. **Nothing detects the mismatch**: after a rename or a move, start a release-style build and confirm that the `serverInfo.version` in its MCP `initialize` response is not `"dev"`.
 
 ## mise.lock moves with every mise.toml pin
 
