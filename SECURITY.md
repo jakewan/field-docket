@@ -75,13 +75,13 @@ cosign verify-blob \
 Only if that prints `Verified OK`, check the archive before extracting it, replacing `<archive>` with its exact file name. It must print `OK`. On Linux:
 
 ```sh
-grep -F "  <archive>" checksums.txt | sha256sum --check
+awk '$2 == "<archive>"' checksums.txt | sha256sum --check
 ```
 
 On macOS:
 
 ```sh
-grep -F "  <archive>" checksums.txt | shasum -a 256 --check
+awk '$2 == "<archive>"' checksums.txt | shasum -a 256 --check
 ```
 
 The binary is built with `CGO_ENABLED=0`. The SQLite implementation is [`modernc.org/sqlite`](https://pkg.go.dev/modernc.org/sqlite), a pure-Go translation rather than a cgo binding — so a release carries no C toolchain into the build and links no system SQLite. That choice is what makes the cross-compiled matrix buildable at all, and it also means SQLite advisories reach this project through a Go module version rather than through the host's system libraries.

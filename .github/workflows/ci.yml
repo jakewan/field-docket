@@ -39,9 +39,9 @@ jobs:
               - 'go.sum'
               - '.golangci.yml'
               - '.github/workflows/ci.yml'
-            # Includes Go sources and go.mod so a rename of the serverVersion
-            # symbol or the cmd/ path (which the snapshot build resolves) trips
-            # the gate, not just edits to the release config files themselves.
+            # Includes Go sources and go.mod because the snapshot compiles the cmd/
+            # path for every release target, so an edit there can break a release
+            # without touching the release config files themselves.
             release_config:
               - '**/*.go'
               - 'go.mod'
