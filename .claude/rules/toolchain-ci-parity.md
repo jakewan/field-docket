@@ -28,6 +28,10 @@ The two spellings differ and that is not drift: mise pins a bare patch, both wor
 
 **Nothing detects a mismatch between a `mise.toml` pin and its workflow input.** Dependabot bumps an action's `uses:` SHA, never its inputs, and the weekly `toolchain-report` job in `.github/workflows/toolchain.yml` reads `mise.toml` alone — so bumping the mise pin and forgetting the workflow leaves that report green the following week while the drift stands. The report prompts the bump; nothing prompts the other half of it. Review is the only guard, which is why this is written down rather than left to a gate.
 
+## cosign is pinned by two workflows
+
+`sigstore/cosign-installer` appears in the `release-config` job of `.github/workflows/ci.yml` and in `.github/workflows/release.yml`, at the same SHA. The CI job signs a snapshot to show that the release's `signs:` arguments work with the cosign a release installs, so a split pin leaves that check passing for a version no release uses. Nothing detects the mismatch: move both in one commit, and on a Dependabot bump confirm the diff touches both files.
+
 ## go.mod `go` directive tracks the mise Go pin
 
 CI installs Go via `actions/setup-go` with `go-version-file: go.mod`, so the `go` directive in `go.mod` — not `mise.toml` — chooses the CI toolchain. Pin it to the same patch version as the `go` pin in `mise.toml`:

@@ -60,6 +60,17 @@ This describes a detector paired with a human response, not a project that is co
 
 ## Releases
 
-Release artifacts are built by GoReleaser on a pushed `v*` tag. The checksums file is signed with [cosign](https://docs.sigstore.dev/) keyless signing — no managed keys; the certificate is bound to the release workflow's OIDC identity, so verification uses `--certificate-identity-regexp` and `--certificate-oidc-issuer`. SLSA build provenance is attested over the published archives and checksums.
+Release artifacts are built by GoReleaser on a pushed `v*` tag. The checksums file is signed with [cosign](https://docs.sigstore.dev/) keyless signing — no managed keys; the certificate is bound to the release workflow's OIDC identity. The signature and certificate ship together as `checksums.txt.sigstore.json`. SLSA build provenance is attested over the published archives and checksums.
+
+To verify a download, put `checksums.txt` and `checksums.txt.sigstore.json` beside the archive and run this with cosign 3, replacing `<tag>` with the release's tag. The first command checks that this repository's release workflow signed the checksums; the second checks the archive against them.
+
+```sh
+cosign verify-blob \
+  --bundle checksums.txt.sigstore.json \
+  --certificate-identity "https://github.com/jakewan/field-docket/.github/workflows/release.yml@refs/tags/<tag>" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  checksums.txt
+sha256sum --check --ignore-missing checksums.txt   # macOS: shasum -a 256 --check --ignore-missing checksums.txt
+```
 
 The binary is built with `CGO_ENABLED=0`. The SQLite implementation is [`modernc.org/sqlite`](https://pkg.go.dev/modernc.org/sqlite), a pure-Go translation rather than a cgo binding — so a release carries no C toolchain into the build and links no system SQLite. That choice is what makes the cross-compiled matrix buildable at all, and it also means SQLite advisories reach this project through a Go module version rather than through the host's system libraries.

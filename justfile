@@ -88,11 +88,10 @@ vuln:
 toolchain-outdated:
     mise outdated --bump --local
 
-# Mirrors the CI gate. --snapshot skips cosign signing and never runs provenance
-# (CI-only, OIDC-bound), so this proves the build, not the hardening.
-# --single-target keeps the local loop fast; it still resolves the ldflags
-# symbol, which is what this guards. CI runs the same build across the full
-# release matrix.
+# `goreleaser build` has no signing or provenance step, so this proves the build
+# alone. --single-target keeps the local loop fast; it still resolves the ldflags
+# symbol, which is what this guards. CI's release-config job builds the full
+# release matrix and also signs with a throwaway key.
 
 # Validate release config and dry-run a snapshot build
 release-check:
