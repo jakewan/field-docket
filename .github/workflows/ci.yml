@@ -105,9 +105,10 @@ jobs:
   # local `just release-check` builds a single target for speed.
   #
   # It also signs that snapshot, which checks the `signs:` arguments against the
-  # cosign a release installs. It covers nothing else about a release: not the
-  # keyless login, Sigstore's public log, the clean-checkout check, the release
-  # notes, publishing, or release.yml's own steps and permissions.
+  # cosign a release installs, except `--yes`: the
+  # test uses no public service, so cosign has nothing to ask about. Nor does it
+  # cover the keyless login, Sigstore's public log, the clean-checkout check, the
+  # release notes, publishing, or release.yml's own steps and permissions.
   #
   # Make this a required check so a red result blocks (the `if:` skip-passing
   # covers unrelated PRs, like the go jobs).
@@ -138,13 +139,17 @@ jobs:
 
       - run: goreleaser check
 
-      # Signs with a throwaway key in place of the keyless login. cosign reads
-      # each flag it is not given from a COSIGN_ variable, so the release's own
-      # `signs:` block runs unchanged. The signing config names no services, which
-      # keeps the test signature off Sigstore's public log.
+      # Signs with a throwaway key in place of the keyless login. cosign fills each
+      # flag it is not given from a COSIGN_ variable (BindViper in its
+      # cmd/cosign/cli/options), so the release's own `signs:` block runs unchanged.
+      # The signing config names no services, which keeps the test signature off
+      # Sigstore's public log. If cosign stopped reading COSIGN_KEY, the verify
+      # step would fail; if it stopped reading only COSIGN_SIGNING_CONFIG, the
+      # check could pass while writing to that log. The empty password stops
+      # cosign prompting for one.
       - name: Build and sign a snapshot
         env:
-          COSIGN_PASSWORD: throwaway
+          COSIGN_PASSWORD: ""
         run: |
           cosign generate-key-pair --output-key-prefix "$RUNNER_TEMP/snapshot"
           cosign signing-config create --out "$RUNNER_TEMP/signing-config.json"

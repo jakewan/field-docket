@@ -5,8 +5,9 @@
 #
 # Validate locally with `goreleaser check`; dry-run with `just release-check`,
 # which only builds. `goreleaser release --snapshot` also runs the cosign signing
-# below; CI's release-config job does that with a throwaway key, since keyless
-# signing needs an OIDC token only a release run has.
+# below, which outside a release run asks you to log in and records that
+# identity in Sigstore's public log. CI's release-config job signs with a throwaway
+# key instead.
 version: 2
 
 project_name: field-docket
@@ -47,9 +48,8 @@ checksum:
 
 # Keyless cosign signature over the checksums file. No managed keys: the
 # certificate is bound to the workflow's OIDC identity (Sigstore/Fulcio). The
-# bundle holds the signature and that certificate, so verification needs only the
-# bundle, the expected identity and the issuer; SECURITY.md, "Releases",
-# has the command.
+# bundle holds the signature and that certificate, so no separate certificate or
+# signature file ships; SECURITY.md, "Releases", has the verification command.
 signs:
   - cmd: cosign
     signature: "${artifact}.sigstore.json"
@@ -57,6 +57,10 @@ signs:
       - sign-blob
       - "--bundle=${signature}"
       - "${artifact}"
+      # Some cosign 3 versions ask before using Sigstore's public services
+      # (ConfirmPrivacyStatement in cmd/cosign/cli/signcommon). A release has no
+      # terminal to answer from, so without this it would abort. CI cannot show it
+      # missing: its test uses no public service, so cosign never asks.
       - "--yes"
     artifacts: checksum
     output: true
